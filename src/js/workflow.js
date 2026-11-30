@@ -1,10 +1,17 @@
-import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer} from './api.js';
+import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer, waitForNodes} from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE } from './constants.js';
 import { showLoading, updateUI } from './utils.js';
 import { logStartupEvent, newStartupAttemptId } from './startupLog.js';
+import { loadSettings, getSetting } from './settings.js';
 
 var batteryInterval;
+
+// Battery facts for shutdown logs (11 Nov: two automatic power-offs with no level recorded).
+function batteryDetail() {
+    return `level=${batteryMonitor.getBatteryLevel()} age_ms=${batteryMonitor.getReadingAgeMs()} ` +
+        `charging=${batteryMonitor.getIsCharging()} docked=${batteryMonitor.getIsDocked()}`;
+}
 
 function updatePipelineState(ws, state, value){
     state.pipelineState = value;
@@ -42,8 +49,16 @@ async function startPowerMonitor(ws, state, robotName){
                 //console.log("FSM PIPELINE STATE: " + fsmState);
                 
                 if (batteryMonitor.checkNeedChargeTrigger()) {
+                    logStartupEvent(newStartupAttemptId(), 'battery.need_charge', {
+                        pipelineState: fsmState, detail: `need=${batteryMonitor.getNeedCharge()} ${batteryDetail()}`
+                    });
                     // Detect and handle change in power alert 
-                    if (fsmState == STATE.WORK_MODE && batteryMonitor.getNeedCharge()){
+                    // Driving home needs navigation: not in the 'static' and 'balance' start modes.
+                    const canDriveHome = state.startMode !== 'static' && state.startMode !== 'balance';
+                    if (fsmState == STATE.WORK_MODE && batteryMonitor.getNeedCharge() && !canDriveHome){
+                        logStartupEvent(newStartupAttemptId(), 'battery.home_skipped', { detail: `mode=${state.startMode}` });
+                    }
+                    if (fsmState == STATE.WORK_MODE && batteryMonitor.getNeedCharge() && canDriveHome){
                         // Triggered when need_for_charge = true
 
                         // Send Home to Charge
@@ -78,7 +93,7 @@ async function startPowerMonitor(ws, state, robotName){
                             fsmState != STATE.DOCKED &&
                             fsmState != STATE.RECOVERY_FROM_EMERGENCY){
                             // Emergency Button must deactivate the robot that is working
-                            emergencyButtonPressed(ws, state);
+                            emergencyButtonPressed(ws, state, robotName);
                         }
                         
                     }
@@ -163,8 +178,12 @@ async function checkForPowerOn(ws, robotName){
 
 export async function activateRobotProcedures(ws, robotName, attemptId) {
     logStartupEvent(attemptId, 'startup.phase', { stage: 'roscore', outcome: 'dispatched' });
-    sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.ROSCORE}`,
+    const roscoreAccepted = await sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.ROSCORE}`,
         { attemptId, stage: 'roscore' });
+    if (!roscoreAccepted) return false;
+    const masterReady = await waitForNodes(['/rosout'], 15000);
+    logStartupEvent(attemptId, 'startup.check', { stage: 'ros_master', outcome: masterReady.ready ? 'passed' : 'failed' });
+    if (!masterReady.ready) return false;
     await new Promise(r => setTimeout(r, 5000));  // 2000 -> 5000 ms (2026-11-11: let roscore/IMU/TTS settle)
     logStartupEvent(attemptId, 'startup.phase', { stage: 'usb_detector', outcome: 'dispatched' });
     sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.USB_DETECTOR}`,
@@ -206,7 +225,146 @@ export async function activateRobotProcedures(ws, robotName, attemptId) {
     return true;
 }
 
-export async function standUpProcedures(ws, robotName, attemptId) {
+// Settings > Movimento "Head movements": the face tracker keeps detecting faces but stops moving
+// the head while auto_mode_status is false. Latched for 30 s, so a face tracker that starts within
+// that time still receives it (it starts with head motion on). Not awaited.
+export function applyHeadMotion(robotName, enabled) {
+    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ` +
+        `timeout 30 rostopic pub -l /${robotName}/face_tracking/auto_mode_status std_msgs/Bool "data: ${enabled}"`);
+}
+
+// Settings > Movimento "Gestures" also covers the breathing rosbag, which moves the body.
+function startBreath(robotName, attemptId) {
+    if (!getSetting('gestures')) {
+        logStartupEvent(attemptId, 'startup.service', { stage: 'breath', outcome: 'skipped', detail: 'gestures=false' });
+        return false;
+    }
+    logStartupEvent(attemptId, 'startup.service', { stage: 'breath', outcome: 'dispatched' });
+    sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.BREATH}`,
+        { attemptId, stage: 'breath' });
+    return true;
+}
+
+export function startBreathNow(robotName) {
+    return startBreath(robotName, newStartupAttemptId());
+}
+
+// Settings > Comunicazione "Restart speech": stop both speech nodes, launch both, wait until both run.
+export async function restartSpeech(ws, robotName) {
+    const attemptId = newStartupAttemptId();
+    logStartupEvent(attemptId, 'speech.restart', { outcome: 'dispatched' });
+    showLoading(true);
+    try {
+        sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && rosnode kill /${robotName}/speech2text /${robotName}/text2speech`);
+        await new Promise(r => setTimeout(r, 3000));
+        await startAudio(ws, robotName, attemptId);
+        return await ensureSpeechReady(robotName, attemptId);
+    } finally {
+        showLoading(false);
+    }
+}
+
+export function stopBreath(robotName) {
+    sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_BREATH}`);
+}
+
+function setStartMode(ws, state, mode) {
+    state.startMode = mode;
+    ws.send(JSON.stringify({ type: 'stateUpdate', data: { startMode: mode } }));
+}
+
+// Tour nodes only (the robot must already be in WORK_MODE after a full start).
+async function launchTourNodes(robotName, attemptId) {
+    const [obstacles, navServer, stateMachine] = LAUNCH_COMMANDS.TOUR_NODES.map(n => `/${robotName}${n}`);
+    logStartupEvent(attemptId, 'tour.phase', { stage: 'tour_navigation', outcome: 'dispatched' });
+    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.TOUR_NAVIGATION}`,
+        { attemptId, stage: 'tour_navigation' });
+    const nav = await waitForNodes([obstacles, navServer], 30000);
+    logStartupEvent(attemptId, 'tour.check', { stage: 'tour_navigation', outcome: nav.ready ? 'passed' : 'failed', detail: nav.missing.join(',') });
+    if (!nav.ready) return false;
+    logStartupEvent(attemptId, 'tour.phase', { stage: 'tour_state_machine', outcome: 'dispatched' });
+    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.TOUR_STATE_MACHINE}`,
+        { attemptId, stage: 'tour_state_machine' });
+    const sm = await waitForNodes([stateMachine], 30000);
+    logStartupEvent(attemptId, 'tour.check', { stage: 'tour_state_machine', outcome: sm.ready ? 'passed' : 'failed', detail: sm.missing.join(',') });
+    return sm.ready;
+}
+
+// Pause, Home and the emergency button stop the tour: its state machine drives the robot.
+export function stopTour(robotName) {
+    const nodes = LAUNCH_COMMANDS.TOUR_NODES.map(n => `/${robotName}${n}`).join(' ');
+    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill ${nodes}`);
+}
+
+// Start Tour: full start first when the robot is off, otherwise only the tour nodes.
+export async function startTour(ws, state, robotName, attemptId = newStartupAttemptId()) {
+    if (state.pipelineState != STATE.WORK_MODE) {
+        if (!(await robotPowerOnClick(ws, state, robotName, attemptId, 'full'))) return false;
+    }
+    showLoading(true);
+    try {
+        const ok = await launchTourNodes(robotName, attemptId);
+        if (ok) setStartMode(ws, state, 'tour');
+        else stopTour(robotName);
+        return ok;
+    } finally {
+        showLoading(false);
+    }
+}
+
+// Face tracking and breath are not required for WORK_MODE: log a miss, do not abort.
+async function checkOptionalNode(attemptId, stage, node) {
+    const check = await waitForNodes([node], 15000);
+    logStartupEvent(attemptId, 'startup.check', { stage, outcome: check.ready ? 'passed' : 'failed', detail: node });
+}
+
+const SPEECH_SERVICES = [
+    { stage: 'tts', node: 'text2speech', launch: 'TTS' },
+    { stage: 'stt', node: 'speech2text', launch: 'STT2' }
+];
+
+// Wait for TTS and STT; relaunch only the missing ones once. Launches are not awaited:
+// /execute-local answers only when roslaunch exits.
+export async function ensureSpeechReady(robotName, attemptId) {
+    const nodeOf = s => `/${robotName}/${s.node}`;
+    const nodes = SPEECH_SERVICES.map(nodeOf);
+    let check = await waitForNodes(nodes, 30000);
+    if (!check.ready) {
+        for (const s of SPEECH_SERVICES.filter(s => check.missing.includes(nodeOf(s)))) {
+            logStartupEvent(attemptId, 'startup.service', { stage: s.stage, outcome: 'relaunched' });
+            sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS[s.launch]}`,
+                { attemptId, stage: s.stage });
+        }
+        check = await waitForNodes(nodes, 30000);
+    }
+    logStartupEvent(attemptId, 'startup.check', {
+        stage: 'speech', outcome: check.ready ? 'passed' : 'failed', detail: check.missing.join(',')
+    });
+    return check.ready;
+}
+
+// "Start without motion": roscore, face tracking, TTS and STT only. No IMU, wheels, body
+// activation, backward move, breath or navigation, so the robot can be tested while it must not move.
+async function staticProcedures(ws, robotName, attemptId) {
+    logStartupEvent(attemptId, 'startup.phase', { stage: 'roscore', outcome: 'dispatched', detail: 'mode=static' });
+    const accepted = await sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.ROSCORE}`,
+        { attemptId, stage: 'roscore' });
+    if (!accepted) return false;
+    const master = await waitForNodes(['/rosout'], 15000);
+    logStartupEvent(attemptId, 'startup.check', { stage: 'ros_master', outcome: master.ready ? 'passed' : 'failed' });
+    if (!master.ready) return false;
+    await new Promise(r => setTimeout(r, 5000));
+    // Head motion stays off in this mode whatever the setting: the head is a motor too.
+    applyHeadMotion(robotName, false);
+    logStartupEvent(attemptId, 'startup.service', { stage: 'face_tracking', outcome: 'dispatched' });
+    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.FACE_TRACKING}`,
+        { attemptId, stage: 'face_tracking' });
+    await checkOptionalNode(attemptId, 'face_tracking', `/${robotName}/face_tracker`);
+    await startAudio(ws, robotName, attemptId);
+    return ensureSpeechReady(robotName, attemptId);
+}
+
+export async function standUpProcedures(ws, robotName, attemptId, { navigation = true } = {}) {
 
     // Initialize system (activates wheels and arms (activation e movement))
     logStartupEvent(attemptId, 'startup.phase', { stage: 'system', outcome: 'checking' });
@@ -228,33 +386,49 @@ export async function standUpProcedures(ws, robotName, attemptId) {
     sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.FACE_EXPRESSION}`,
         { attemptId, stage: 'face_expression' });
 
-    // Start FACE TRACKING and FACE RECOGNITION
+    // Start FACE TRACKING and FACE RECOGNITION (head-motion setting published first, latched)
+    if (!getSetting('headMotion')) applyHeadMotion(robotName, false);
     logStartupEvent(attemptId, 'startup.service', { stage: 'face_tracking', outcome: 'dispatched' });
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.FACE_TRACKING}`,
         { attemptId, stage: 'face_tracking' });
-    await new Promise(r => setTimeout(r, 2000));
+    await checkOptionalNode(attemptId, 'face_tracking', `/${robotName}/face_tracker`);
 
     // Start Audio Services
-    startAudio(ws, robotName, attemptId);
+    await startAudio(ws, robotName, attemptId);
 
     // Start Breath Rosbag
-    logStartupEvent(attemptId, 'startup.service', { stage: 'breath', outcome: 'dispatched' });
-    sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.BREATH}`,
-        { attemptId, stage: 'breath' });
-    await new Promise(r => setTimeout(r, 2000));
+    if (startBreath(robotName, attemptId)) await checkOptionalNode(attemptId, 'breath', `/${robotName}/rosbag_play`);
+
+    // STT and TTS must be up before WORK_MODE (11 Nov: WORK_MODE was reported with STT dead).
+    if (!(await ensureSpeechReady(robotName, attemptId))) return false;
+
+    // "Balance only" start: the robot stands and balances, no navigation and no drive to the target.
+    if (!navigation) {
+        logStartupEvent(attemptId, 'startup.service', { stage: 'navigation', outcome: 'skipped', detail: 'mode=balance' });
+        return true;
+    }
 
     // Start Navigation
     logStartupEvent(attemptId, 'startup.service', { stage: 'navigation', outcome: 'dispatched' });
-    sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.NAVIGATION}`,
+    const navigationAccepted = await sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.NAVIGATION}`,
         { attemptId, stage: 'navigation' });
-    await new Promise(r => setTimeout(r, 2000));
+    if (!navigationAccepted) return false;
+    const navigationReady = await waitForNodes([
+        `/${robotName}/move_base`, `/${robotName}/navigation`
+    ], 20000);
+    logStartupEvent(attemptId, 'startup.check', {
+        stage: 'navigation_node', outcome: navigationReady.ready ? 'passed' : 'failed',
+        detail: navigationReady.missing.join(',')
+    });
+    if (!navigationReady.ready) return false;
 
     // Send to Target Location
     logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'dispatched' });
     // The goal used to be lost: "rostopic pub -1" stays connected ~3 s, and nav2points subscribes later than that.
     // Wait (up to 120 s, on the base) until nav2points listens and move_base runs, then publish.
-    sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && for i in $(seq 120); do rostopic info /${robotName}/target_location 2>/dev/null | sed -n '/Subscribers:/,$p' | grep -q '/' && timeout 3 rostopic echo -n1 /${robotName}/move_base/status >/dev/null 2>&1 && break; sleep 1; done; rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.TARGET_LOC}'"`,
+    const targetAccepted = await sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && for i in $(seq 120); do rostopic info /${robotName}/target_location 2>/dev/null | sed -n '/Subscribers:/,$p' | grep -q '/' && timeout 3 rostopic echo -n1 /${robotName}/move_base/status >/dev/null 2>&1 && break; sleep 1; done; rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.TARGET_LOC}'"`,
         { attemptId, stage: 'target_location' });
+    if (!targetAccepted) return false;
     await new Promise(r => setTimeout(r, 4000));
 
     return true;
@@ -394,16 +568,34 @@ async function stopRobotToPowerOff(ws, state, do_check = true, attemptId) {
     return true;
 }
 
-export async function robotPowerOnClick(ws, state, robotName, attemptId = newStartupAttemptId()) {
+// After a failed start the touch screen offers Retry and Power Off (no keyboard, no reload).
+// The value is the failed stage: a retry after a failed stand-up skips activation and its backward move.
+function setStartFailed(ws, state, stage) {
+    state.startFailed = stage;
+    ws.send(JSON.stringify({ type: 'stateUpdate', data: { startFailed: stage } }));
+}
 
-    logStartupEvent(attemptId, 'startup.begin', { pipelineState: state.pipelineState, isPowered: state.isPowered });
+// mode: 'full' (normal start), 'balance' (stand and balance, no navigation),
+// 'static' (no motion: roscore, face tracking, speech). Retry keeps the mode of the failed start.
+export async function robotPowerOnClick(ws, state, robotName, attemptId = newStartupAttemptId(), mode) {
+
+    // Only straight after a failed stand-up (state persists across reloads; INIT means a full start).
+    const retryStandUp = state.startFailed === 'stand_up' && state.pipelineState == STATE.STAND_UP;
+    mode = retryStandUp ? (state.startMode || 'full') : (mode || 'full');
+    logStartupEvent(attemptId, 'startup.begin', { pipelineState: state.pipelineState, isPowered: state.isPowered,
+        detail: `mode=${mode}` + (retryStandUp ? ' retry_from=stand_up' : '') });
+    setStartFailed(ws, state, false);
+    setStartMode(ws, state, mode);
+    await loadSettings();
     robotName = await getRobotName();   // Doubled to be sure
 
     showLoading(true);
-   
-    // Initialize Timer to monitor power issues and battery level
+    try {
+    // Initialize Timer to monitor power issues and battery level (once, also on a retry)
+    stopPowerMonitor();
     startPowerMonitor(ws, state, robotName);
 
+    if (!retryStandUp && mode !== 'static') {
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.ACTIVATE_ROBOT);
     logStartupEvent(attemptId, 'startup.state', { stage: 'activate_robot', pipelineState: state.pipelineState });
@@ -411,8 +603,9 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
     // Activate Robot Core nodes and moves backward
     if (!(await activateRobotProcedures(ws, robotName, attemptId))){
         logStartupEvent(attemptId, 'startup.failed', { stage: 'activate_robot', pipelineState: state.pipelineState });
-        showLoading(false);   // TEST COPY: the overlay stayed on forever after a failed start
+        setStartFailed(ws, state, 'activate_robot');   // the finally below hides the overlay (John's fix)
         return false;
+    }
     }
     
     // Notify next workflow state
@@ -420,9 +613,11 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
     logStartupEvent(attemptId, 'startup.state', { stage: 'stand_up', pipelineState: state.pipelineState });
     
     // Activate all the rest of nodes 
-    if (!(await standUpProcedures(ws, robotName, attemptId))){
+    const stoodUp = mode === 'static' ? await staticProcedures(ws, robotName, attemptId)
+        : await standUpProcedures(ws, robotName, attemptId, { navigation: mode === 'full' });
+    if (!stoodUp){
         logStartupEvent(attemptId, 'startup.failed', { stage: 'stand_up', pipelineState: state.pipelineState });
-        showLoading(false);   // TEST COPY: the overlay stayed on forever after a failed start
+        setStartFailed(ws, state, 'stand_up');
         return false;
     }         
     
@@ -430,14 +625,16 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
     updatePipelineState(ws, state, STATE.WORK_MODE);
     logStartupEvent(attemptId, 'startup.complete', { pipelineState: state.pipelineState });
 
-    showLoading(false);
-
     return true;
+    } finally {
+        showLoading(false);
+    }
 }
 
 export async function robotPowerOffClick(ws, state, do_check = true, attemptId = newStartupAttemptId()) {
 
     logStartupEvent(attemptId, 'shutdown.begin', { pipelineState: state.pipelineState, doCheck: do_check });
+    if (state.startFailed) setStartFailed(ws, state, false);
     // Stop Robot to Power Off
     if (do_check) {
         const stopRobotPowerOff = await stopRobotToPowerOff(ws, state, do_check, attemptId);
@@ -460,6 +657,7 @@ export async function robotPowerOffClick(ws, state, do_check = true, attemptId =
 }
 
 export async function robotHomeClick(ws, state, robotName) {
+    if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
 
@@ -474,28 +672,44 @@ export async function robotHomeClick(ws, state, robotName) {
 }
 
 export async function restartFromPauseProcedures(ws, state, robotName) {
-
+    const attemptId = newStartupAttemptId();
+    logStartupEvent(attemptId, 'resume.begin', { pipelineState: state.pipelineState, detail: `mode=${state.startMode}` });
+    await loadSettings();
+    const noMotion = state.startMode === 'static';
     showLoading(true);
-
-    // Start FACE TRACKING
-    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.FACE_TRACKING}`);    
-    await new Promise(r => setTimeout(r, 2000));
+    try {
+    // Start FACE TRACKING (head-motion setting published first, latched)
+    if (noMotion || !getSetting('headMotion')) applyHeadMotion(robotName, false);
+    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.FACE_TRACKING}`);
+    await checkOptionalNode(attemptId, 'face_tracking', `/${robotName}/face_tracker`);
 
     // Start Audio Services
-    reStartAudio(ws, robotName);
+    await reStartAudio(ws, robotName);
 
-    // Start Breath Rosbag
-    sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.BREATH}`);
+    // Start Breath Rosbag (not in the no-motion mode)
+    if (!noMotion) startBreath(robotName, attemptId);
+
+    if (!(await ensureSpeechReady(robotName, attemptId))) {
+        logStartupEvent(attemptId, 'resume.failed', { stage: 'speech', pipelineState: state.pipelineState });
+        showSyncedPopup(ws, {
+            title: 'Speech not ready',
+            text: 'Speech recognition or speech synthesis did not start. The robot stays paused.',
+            icon: 'error'
+        });
+        return false;
+    }
 
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.WORK_MODE);
-
-    showLoading(false);
-
+    logStartupEvent(attemptId, 'resume.complete', { pipelineState: state.pipelineState });
     return true;
+    } finally {
+        showLoading(false);
+    }
 }
 
 export async function pauseProcedures(ws, state, robotName) {
+    if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
 
@@ -537,11 +751,21 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName) {
     // TODO: Check is_docked condition when having automatic docking procedure ready
     if (maxLinDistance == 0.0){
         //while (!batteryMonitor.getIsCharging()){
+            await loadSettings();
             if (batteryMonitor.getBatteryLevel() < 20) {
                 // Low battery at the dock: the robot says it is tired, then STAYS ON and charges (state DOCKED).
-                // 2026-11-30: it used to power off both NUCs 15 s later, with no confirmation (seen on 30/11 at 12:18).
-                // Power Off stays available on the Spegni button.
+                // 2026-11-30 (John): it used to power off both NUCs 15 s later, with no confirmation (seen on 30/11 at 12:18).
+                // Power Off stays available on the Spegni button. The old automatic power-off runs only with the
+                // Settings switch "Auto power-off at the dock" on (default OFF).
+                const attemptId = newStartupAttemptId();
+                const auto = getSetting('autoShutdownOnDock');
+                logStartupEvent(attemptId, auto ? 'shutdown.auto' : 'shutdown.auto_skipped',
+                    { detail: `${auto ? 'reason=low_battery_docked' : 'setting=off'} ${batteryDetail()}` });
                 sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.SAY_TIRED}`);
+                if (auto) {
+                    await new Promise(r => setTimeout(r, 15000));
+                    robotPowerOffClick(ws, state, false, attemptId);
+                }
             }   
             //await new Promise(r => setTimeout(r, 60000));   // 1 minute
         //}
@@ -598,10 +822,11 @@ export async function restartAuto(ws, state, robotName) {
     return true;
 }
 
-export async function emergencyButtonPressed(ws, state) {
+export async function emergencyButtonPressed(ws, state, robotName) {
     // Triggered when power_alert = true
 
     // Deactivate Robot
+    if (state.startMode === 'tour') stopTour(robotName);
     deactivateRobot(ws);
 
     // Notify next workflow state

@@ -4,8 +4,9 @@ import { ClickMonitor, clickMonitorClose, UnlockClickMonitor } from './handlerBu
 import { handleSecondButtonClick } from './handlerButtonClick/handleSecondButtonClick.js';
 
 // Importa le costanti e le funzioni utilities necessarie
-import { updateUI, loadComponent, closeAdminMenu, settingsAction, setVolume, closeVolumeMenu } from './utils.js';
-import { getRobotName, pingRemoteComputer, sendCommand, showSyncedPopup, startBatteryCheck } from './api.js';
+import { updateUI, loadComponent, closeAdminMenu, setVolume, closeVolumeMenu } from './utils.js';
+import { initSettingsPanel, openSettingsPanel, openStatusPanel } from './settingsPanel.js';
+import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, startBatteryCheck } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
 import { overrideInitRobotState, restartAuto } from './workflow.js';
@@ -37,26 +38,33 @@ const initialStateReady = new Promise(resolve => { gotInitialState = resolve; })
  * Inizializza la connessione WebSocket
  * Gestisce gli aggiornamenti di stato e la riconnessione automatica
  */
+// Resolves on the first server state: initApp reads pipelineState (RESTART_AUTO) only after it.
+let resolveFirstState;
+const firstState = new Promise(resolve => { resolveFirstState = resolve; });
+
 function initWebSocket() {
-    ws = new WebSocket(`ws://${location.host}`);   // TEST COPY: was ws://localhost:3000
+    // Kiosk (page on port 80, no port in the URL): ws://localhost:3000 as in f250d9e. Page opened on an explicit
+    // port (John's test copy on 3001, or :3000): the same host and port as the page.
+    ws = new WebSocket(location.port ? `ws://${location.host}` : 'ws://localhost:3000');
+    ws.onopen = () => {
+        console.log('WebSocket connected');
+        ws.send(JSON.stringify({ type: 'requestInitialState' }));
+    };
    
     // Handler per i messaggi in arrivo
     ws.onmessage = (event) => {
         const message = JSON.parse(event.data);
-        // Aggiungi handler per la connessione
-        ws.onopen = () => {
-            console.log('WebSocket connected');
-            // Richiedi lo stato iniziale appena connesso
-            ws.send(JSON.stringify({ type: 'requestInitialState' }));
-        };
         if (message.type === 'stateUpdate') {
             // Aggiorna lo stato locale con i nuovi dati
             const newState = message.data;
-            state = { ...state, ...newState };
+            Object.assign(state, newState, {
+                uiState: { ...state.uiState, ...(newState.uiState || {}) }
+            });
             
             // Aggiorna l'interfaccia utente
             updateUI(state);
-            gotInitialState();   // TEST COPY
+            gotInitialState();   // John: restoreStateWithoutCleanup waits on it
+            resolveFirstState();
             
             // Gestione sincronizzata dei popup
             if (!state.uiState.activePopup && Swal.isVisible()) {
@@ -111,13 +119,15 @@ async function initApp() {
     // Initialize config first
     await initializeConfig();
     console.log('Config initialized');
-    // Inizializza WebSocket
-    initWebSocket();
 
     // Carica i componenti UI
     const resLoad = await loadComponent('button-grid', 'components/button-grid.html');
     const resComp = await loadComponent('status-panel', 'components/status-panel.html');
-    initTroubleshoot();   // TEST COPY: pulsante "Controlla il robot"
+    initTroubleshoot();   // John: "Controlla il robot" button
+    await loadComponent('settings-panel', 'components/settings-panel.html');
+
+    // Connect after the controls exist: the server sends state immediately on connect.
+    initWebSocket();
 
     // Configura i pulsanti
     const mainBtn = document.getElementById('mainBtn');
@@ -138,7 +148,9 @@ async function initApp() {
     // Aggiungi event listener
     mainBtn.addEventListener('click', () => handleMainButtonClick(ws, state, robotName));   
     secondBtn.addEventListener('click',  () => handleSecondButtonClick(ws, state, robotName));
-    settingsBtn.addEventListener('click',  () => settingsAction());
+    settingsBtn.addEventListener('click',  () => openSettingsPanel());
+    document.getElementById('statusBtn').addEventListener('click', () => openStatusPanel());
+    initSettingsPanel({ getWs: () => ws, state, robotName });
     volumeBtn.addEventListener('click',  () => setVolume());
     closeBtn.addEventListener('click',  () => clickMonitorClose(monitor, unlockMonitor));
 
@@ -163,6 +175,9 @@ async function initApp() {
         el.classList.add('loaded');
     });
     
+    // Wait for the server state (max 5 s), or a reload after charging never sees RESTART_AUTO.
+    await Promise.race([firstState, new Promise(r => setTimeout(r, 5000))]);
+
     if (state.pipelineState == STATE.RESTART_AUTO){
         restartAuto(ws, state, robotName);
 
@@ -183,33 +198,28 @@ async function initApp() {
     // Aggiorna l'interfaccia utente 
     updateUI(state);
 
-    // Start Battery Monitor
-    var isRemoteComputerOnline = await pingRemoteComputer();
-    while (!isRemoteComputerOnline) {
-        // Mostra errore se non connesso
-        const popupData = {
-            title: 'Errore',
-            text: 'Il computer del robot (base) non risponde ancora. Riprovo tra 5 secondi…',
-            icon: 'warning',
-            timer: 5000, // Removed timer
-            timerProgressBar: true, // Removed timer progress bar
-            showConfirmButton: false,
-        };
-        
-        // Try once again
-        isRemoteComputerOnline = await pingRemoteComputer();
+    // Probe the base over SSH every 2 s while in INIT; updateUI keeps Start disabled until it answers.
+    let batteryStarted = false;
+    for (;;) {
+        if (state.pipelineState == STATE.INIT || !state.baseReady) {
+            const ready = await isBaseReady();
+            if (ready !== state.baseReady) {
+                state.baseReady = ready;
+                updateUI(state);
+            }
+        }
+        if (state.baseReady && !batteryStarted) {
+            batteryStarted = true;
+            // Start battery monitor script
+            sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.BATTERY_MONITOR.START}`);
+            await new Promise(r => setTimeout(r, 1000));
+            console.log("Start Battery Monitoring");
+            batteryMonitor.start(ws, state.pipelineState);
+            // Start checking battery
+            startBatteryCheck(robotName);
+        }
+        await new Promise(r => setTimeout(r, 2000));
     }
-
-    if (isRemoteComputerOnline) {        
-        // Start battery monitor script
-        sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.BATTERY_MONITOR.START}`);
-        await new Promise(r => setTimeout(r, 1000));
-        console.log("Start Battery Monitoring");
-    }
-    batteryMonitor.start(ws, state.pipelineState);
-    
-    // Start checking battery
-    startBatteryCheck(robotName);
 }
 
 // Avvia l'applicazione quando il DOM è pronto

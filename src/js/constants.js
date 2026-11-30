@@ -106,16 +106,25 @@ export function updateLaunchCommands() {
     
     // Questi comandi non hanno bisogno del parametro AlterEgoVersion
     LAUNCH_COMMANDS.FACE_RECOGNITION = 'roslaunch alterego_face_recognition face_recognition.launch';
-    LAUNCH_COMMANDS.FACE_TRACKING = 'roslaunch alterego_face_tracking face_tracking.launch';
+    // Long launches write to a file: exec() buffers all stdout and kills the child at maxBuffer
+    // (17 TTS kills since 1 Nov 2026). No single quotes here: executeLocal wraps in bash -c '...'.
+    const toLaunchLog = (name, cmd) => 'mkdir -p ~/.ros/log/webapp_launch && ' +
+        '(find ~/.ros/log/webapp_launch -name "*.log" -mtime +14 -delete || true) && ' +
+        cmd + ' >> ~/.ros/log/webapp_launch/' + name + '_$(date +%F_%H%M%S).log 2>&1';
+    LAUNCH_COMMANDS.FACE_TRACKING = toLaunchLog('face_tracking', 'roslaunch alterego_face_tracking face_tracking.launch');
     LAUNCH_COMMANDS.STT = 'roslaunch alterego_conversation speech2text.launch 2>/dev/null';
-    LAUNCH_COMMANDS.STT2 = 'roslaunch alterego_conversation speech2text_multilang.launch 2>/dev/null';
-    LAUNCH_COMMANDS.TTS = 'roslaunch alterego_text2speech text2speech_prefetch.launch';
+    LAUNCH_COMMANDS.STT2 = toLaunchLog('stt', 'roslaunch alterego_conversation speech2text_multilang.launch');
+    LAUNCH_COMMANDS.TTS = toLaunchLog('tts', 'roslaunch alterego_text2speech text2speech_prefetch.launch');
     LAUNCH_COMMANDS.SET_VOLUME_FIX = '/home/alterego-vision/AlterEGO_Adriano/set_volume_at_startup.sh';
     LAUNCH_COMMANDS.KILL_SPEECH = './home/alterego-vision/kill_speech.sh; /home/alterego-vision/kill_speech.sh; rosnode kill /robot_adriano/speech2text /robot_adriano/text2speech';
     LAUNCH_COMMANDS.NAVIGATION = "roslaunch alterego_navigation 'autonomous_nav new.launch'";   // John's map tempio_laser1 (2026-11-23)
     LAUNCH_COMMANDS.SAY_TIRED = 'roslaunch alterego_say_tired say_tired.launch';
     LAUNCH_COMMANDS.SAY_MOVE_OVER = 'roslaunch alterego_adjust_docking say_move_over.launch';
     LAUNCH_COMMANDS.BREATH = 'roslaunch alterego_rosbags_play play_breath.launch';
+    // Tour (alterego_interaction on the vision PC): navigation server first, then the tour state machine.
+    LAUNCH_COMMANDS.TOUR_NAVIGATION = toLaunchLog('tour_navigation', 'roslaunch alterego_interaction navigation.launch');
+    LAUNCH_COMMANDS.TOUR_STATE_MACHINE = toLaunchLog('tour_state_machine', 'roslaunch alterego_interaction state_machine.launch');
+    LAUNCH_COMMANDS.TOUR_NODES = ['/obstacle_manager', '/navigation_server', '/top_level_state_machine_node'];
     
     // Additional constants
     LAUNCH_COMMANDS.TARGET_LOC = 'Mostra1';
