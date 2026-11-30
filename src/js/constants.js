@@ -121,6 +121,13 @@ export const AUTONOMY = {
     TOUR_STATUS: '/tour/status',            // under /<robot>, latched JSON {"state": ...}
 };
 
+// Navigazione menu: the names nav2points accepts on target_location. nav2points looks them up in
+// alterego_navigation config/adriano_config/points/points.yaml + keypoints.yaml (branch
+// fix/nav2points-localization-obstacles-20261130): only DockStation and Mostra1 exist there today.
+// Mostra2-4 exist only inside the autonomy tour (tour.py); add a name here only after it is in points.yaml,
+// otherwise nav2points ignores it silently.
+export const NAVIGATION_TARGETS = ['Mostra1', 'DockStation'];
+
 // Function to update all launch commands with the current AlterEgoVersion
 export function updateLaunchCommands() {
     // Core Nodes

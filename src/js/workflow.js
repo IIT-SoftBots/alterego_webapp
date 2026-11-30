@@ -1,6 +1,6 @@
 import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer, waitForNodes} from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
-import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE, AUTONOMY } from './constants.js';
+import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE, AUTONOMY, NAVIGATION_TARGETS } from './constants.js';
 import { showLoading, updateUI } from './utils.js';
 import { logStartupEvent, newStartupAttemptId } from './startupLog.js';
 import { loadSettings, getSetting } from './settings.js';
@@ -186,6 +186,54 @@ async function startAutonomyTour(robotName, attemptId) {
     logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_tour_start', outcome: ok ? 'passed' : 'failed',
         detail: ((res && res.output) || '').slice(0, 200) });
     return ok;
+}
+
+// --------------------- NAVIGAZIONE menu (direct targets, base PC) --------------------------------- //
+// nav2points handles target_location inside its subscriber callback for the whole drive, so a new target waits
+// until the current drive ends. Since 2026-11-30 it stops (no retry) when its move_base goal is PREEMPTED or
+// RECALLED. So every command first cancels the move_base goal, waits 2 s (nav2points checks at 1 Hz), then acts.
+// With AUTONOMY.ENABLED the autonomy tour gets "stop" first, so the tour and a direct target never drive together.
+// No single quotes: the same strings must also survive bash -c '...'.
+const NAV_STOP = r => (AUTONOMY.ENABLED ? `timeout 5 rostopic pub -1 ${r}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: stop"; ` : '') +
+    `timeout 5 rostopic pub -1 ${r}/move_base/cancel actionlib_msgs/GoalID "{}"`;
+export const navCommands = {
+    stop: robotName => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${NAV_STOP(`/${robotName}`)}`,
+    go: (robotName, target) => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${NAV_STOP(`/${robotName}`)}; ` +
+        `sleep 2; timeout 10 rostopic pub -1 /${robotName}/target_location std_msgs/String "data: ${target}"`,
+    // Three readings in parallel (each 3 s max, /grep-command allows 5 s), one prefixed line each:
+    // MB = last move_base goal (id, status code, text), GR = nav2points goal_reached, TOUR = tour/status (latched).
+    status: robotName => `${ROS_COMMANDS.SETUP} && R=/${robotName}; ` +
+        `{ timeout 3 rostopic echo -n1 $R/move_base/status 2>/dev/null | grep -E "^      id:|^    status: [0-9]|^    text:" | tail -3 | sed "s/^ */MB /"; } & ` +
+        `{ timeout 3 rostopic echo -n1 $R/goal_reached 2>/dev/null | grep "^data:" | sed "s/^/GR /"; } & ` +
+        `{ timeout 3 rostopic echo -n1 $R${AUTONOMY.TOUR_STATUS} 2>/dev/null | grep "^data:" | sed "s/^/TOUR /"; } & wait`
+};
+
+function setNav(ws, state, data) {
+    Object.assign(state, data);
+    ws.send(JSON.stringify({ type: 'stateUpdate', data }));
+}
+
+// Direct target. Only in WORK_MODE after a full or tour start (navigation runs; not static, balance or paused).
+export async function navigateTo(ws, state, robotName, target, attemptId = newStartupAttemptId()) {
+    if (!NAVIGATION_TARGETS.includes(target)) return false;   // also keeps the shell command to known words
+    if (state.pipelineState != STATE.WORK_MODE || (state.startMode && state.startMode !== 'full' && state.startMode !== 'tour')) return false;
+    if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }   // old tour nodes (harmless if absent)
+    setNav(ws, state, { navTarget: target, navMode: 'going' });
+    logStartupEvent(attemptId, 'nav.target', { outcome: 'dispatched', detail: target });
+    return sendCommand(navCommands.go(robotName, target), { attemptId, stage: 'nav_target' });
+}
+
+// Pausa and Interrompi both cancel the goal (nav2points has no pause). Pausa keeps the target for Riprova.
+export async function stopNavigation(ws, state, robotName, mode, attemptId = newStartupAttemptId()) {
+    if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
+    setNav(ws, state, { navMode: mode });
+    logStartupEvent(attemptId, 'nav.stop', { outcome: 'dispatched', detail: mode });
+    return sendCommand(navCommands.stop(robotName), { attemptId, stage: 'nav_stop' });
+}
+
+// Riprova: the last target again.
+export async function retryNavigation(ws, state, robotName) {
+    return state.navTarget ? navigateTo(ws, state, robotName, state.navTarget) : false;
 }
 
 // --------------------- PROCEDURES --------------------------------- //

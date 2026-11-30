@@ -25,6 +25,7 @@
   .sg-tile.ok { background: #2e7d32; } .sg-tile.bad { background: #c62828; } .sg-tile.na { background: #888; }
   .sg-tile b { display: block; font-size: 19px; }
   .sg-group { font-weight: bold; margin: 10px 0 2px; font-size: 20px; }
+  #navPanel .sg-tiles .sg-action { min-height: 80px; }
 </style>
 
 <div id="settingsPanel" class="sg-panel">
@@ -62,6 +63,23 @@
       <div class="sg-note">Robot off: full start, then the tour. Robot started: only the tour nodes. Pause, Home and the emergency button stop the tour.</div>
       <div class="sg-note">Settings of the new autonomy module will appear here.</div>
     </div>
+  </div>
+</div>
+
+<div id="navPanel" class="sg-panel">
+  <div class="sg-head"><h2>Navigazione</h2><button class="sg-close" data-close>Chiudi</button></div>
+  <div class="sg-body">
+    <div id="navState" class="sg-tiles">-</div>
+    <div class="sg-group">Vai a</div>
+    <div id="navTargets" class="sg-tiles"></div>
+    <div class="sg-group">Comandi</div>
+    <div class="sg-tiles">
+      <button class="sg-action warn" data-nav="pause">Pausa</button>
+      <button class="sg-action warn" data-nav="interrupt">Interrompi</button>
+      <button class="sg-action" data-nav="retry">Riprova</button>
+    </div>
+    <div class="sg-note">Pausa e Interrompi fermano il robot (annullano l'obiettivo). Riprova rimanda l'ultimo obiettivo.
+      Un obiettivo diretto ferma prima il tour. DockStation porta il robot davanti alla base; per l'aggancio e la ricarica usa "Torna in base".</div>
   </div>
 </div>
 

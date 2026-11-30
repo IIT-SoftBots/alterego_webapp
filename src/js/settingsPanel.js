@@ -1,9 +1,9 @@
 // Settings and Status panels (Admin Menu). Touch screen only: big buttons, no typed input.
 import { batteryMonitor } from './batterymonitor.js';
-import { ROS_COMMANDS, STATE } from './constants.js';
+import { ROS_COMMANDS, STATE, NAVIGATION_TARGETS } from './constants.js';
 import { showSyncedPopup } from './api.js';
 import { loadSettings, saveSetting } from './settings.js';
-import { applyHeadMotion, stopBreath, startBreathNow, restartSpeech } from './workflow.js';
+import { applyHeadMotion, stopBreath, startBreathNow, restartSpeech, navCommands, navigateTo, stopNavigation, retryNavigation } from './workflow.js';
 import { handleStartMode } from './handlerButtonClick/handleMainButtonClick.js';
 import { closeAdminMenu } from './utils.js';
 
@@ -117,6 +117,79 @@ async function onRestartSpeech() {
         : { title: 'Speech not ready', text: 'See Settings > Generale > Startup log.', icon: 'error' });
 }
 
+// ---------------- Navigazione ----------------
+const GOAL_STATUS = ['in attesa', 'in corso', 'annullato', 'arrivato', 'fallito', 'rifiutato',
+    'annullamento…', 'annullamento…', 'annullato', 'perso'];
+const NAV_MODE = { going: 'in viaggio', pause: 'in pausa', interrupt: 'interrotto' };
+const navAllowed = () => ctx.state.pipelineState == STATE.WORK_MODE &&
+    (!ctx.state.startMode || ctx.state.startMode === 'full' || ctx.state.startMode === 'tour');
+
+async function refreshNav() {
+    const { state, robotName } = ctx;
+    let out = null;
+    try {
+        const r = await fetch('/grep-command', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ command: navCommands.status(robotName) })
+        });
+        out = r.ok ? ((await r.json()).output || '') : null;
+    } catch (error) { /* shown as n/a */ }
+    const lines = out === null ? [] : out.split(/\r?\n/);
+    const pick = (prefix) => lines.filter(l => l.startsWith(prefix)).map(l => l.slice(prefix.length));
+    const mb = pick('MB ');
+    const code = (mb.find(l => l.startsWith('status:')) || '').replace('status:', '').trim();
+    const goalId = (mb.find(l => l.startsWith('id:')) || '').replace(/^id:\s*"?/, '').replace(/"$/, '');
+    const text = (mb.find(l => l.startsWith('text:')) || '').replace(/^text:\s*"?/, '').replace(/"$/, '');
+    const owner = /adriano_autonomy/.test(goalId) ? 'tour' : (/navigation/.test(goalId) ? 'nav2points' : (goalId ? 'altro' : ''));
+    const gr = (pick('GR ')[0] || '').replace('data:', '').trim();
+    let tour = null;
+    try { tour = JSON.parse(JSON.parse((pick('TOUR ')[0] || '').replace(/^data:\s*/, ''))); } catch (error) { tour = null; }
+    const mbOk = out === null ? null : (code === '' ? true : ['0', '1', '3'].includes(code));
+    $('#navState').innerHTML =
+        tile('Obiettivo', state.navTarget ? true : null, state.navTarget ? `${state.navTarget} · ${NAV_MODE[state.navMode] || ''}` : 'nessuno') +
+        tile('move_base', mbOk, out === null ? 'non raggiungibile' : (code === '' ? 'nessun obiettivo' :
+            `${GOAL_STATUS[Number(code)] || code}${owner ? ' · ' + owner : ''}${text ? ' · ' + text : ''}`)) +
+        tile('nav2points', gr === '' ? null : gr === 'True', gr === '' ? 'fermo' : (gr === 'True' ? 'arrivato' : 'in viaggio')) +
+        tile('Tour', tour ? !['NAVIGATING', 'RETRY', 'DWELL', 'PAUSED'].includes(tour.state) : null,
+            tour ? `${tour.state}${tour.station ? ' · ' + tour.station : ''}` : 'non attivo') +
+        (navAllowed() ? '' : '<div class="sg-note">Comandi disponibili solo con il robot al lavoro (avvio completo).</div>');
+}
+
+async function onNavTarget(target) {
+    const ws = ctx.getWs();
+    if (!navAllowed()) {
+        await showSyncedPopup(ws, { title: 'Navigazione', text: 'Avvia prima il robot (avvio completo).', icon: 'info' });
+        return;
+    }
+    const ok = await showSyncedPopup(ws, {
+        title: `Vai a ${target}`, text: 'Il robot si muove da solo. Libera lo spazio. Continuare?',
+        icon: 'warning', showCancelButton: true, confirmButtonText: 'OK', cancelButtonText: 'Annulla'
+    });
+    if (ok) await navigateTo(ws, ctx.state, ctx.robotName, target);
+    refreshNav();
+}
+
+async function onNavCommand(cmd) {
+    const ws = ctx.getWs();
+    // Stop commands always go out (also when the state is unclear): they only cancel goals.
+    if (cmd === 'retry') {
+        if (!navAllowed() || !ctx.state.navTarget) {
+            await showSyncedPopup(ws, { title: 'Riprova', text: ctx.state.navTarget ? 'Avvia prima il robot (avvio completo).' : 'Nessun obiettivo da ripetere.', icon: 'info' });
+            return;
+        }
+        await retryNavigation(ws, ctx.state, ctx.robotName);
+    } else {
+        await stopNavigation(ws, ctx.state, ctx.robotName, cmd);
+    }
+    refreshNav();
+}
+
+export function openNavPanel() {
+    openPanel('#navPanel');
+    refreshNav();
+    statusTimer = setInterval(refreshNav, 2000);
+}
+
 function openPanel(id) {
     closeAdminMenu();
     $(id).classList.add('open');
@@ -153,6 +226,9 @@ export function initSettingsPanel(context) {
         closePanels();
         handleStartMode(ctx.getWs(), ctx.state, ctx.robotName, b.dataset.start);
     }));
+    $('#navTargets').innerHTML = NAVIGATION_TARGETS.map(t => `<button class="sg-action" data-target="${t}">${t}</button>`).join('');
+    document.querySelectorAll('#navTargets [data-target]').forEach(b => b.addEventListener('click', () => onNavTarget(b.dataset.target)));
+    document.querySelectorAll('#navPanel [data-nav]').forEach(b => b.addEventListener('click', () => onNavCommand(b.dataset.nav)));
     $('#settingsPanel [data-action="refreshLog"]').addEventListener('click', refreshLog);
     $('#settingsPanel [data-action="restartSpeech"]').addEventListener('click', onRestartSpeech);
 }

@@ -50,7 +50,8 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
             STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3, PAUSED: 4 },
             AUTONOMY: { ENABLED: autonomy, WAVE: false, ENV: 'autoenv', LOG: 'log', ARGS: 'args', NODE: '/adriano_autonomy',
                 DETECTOR: '/social_gesture_detector', TOUR_TOPIC: '/tour/command', TOUR_STATUS: '/tour/status',
-                FRAME_HOST: 'h', FRAME_PORT: 1 }
+                FRAME_HOST: 'h', FRAME_PORT: 1 },
+            NAVIGATION_TARGETS: ['Mostra1', 'DockStation']
         },
         './utils.js': { showLoading() {}, updateUI() {} },
         './settings.js': { loadSettings: async () => cfg, getSetting: k => cfg[k] },
@@ -338,6 +339,29 @@ async function testAutonomyTour() {
     assert.ok(!has(w.log.launches, /autonomy|tour\/command/), 'ENABLED false: no autonomy command');
 }
 
+// Navigazione menu: known targets only, WORK_MODE only; the tour stops first, the goal is cancelled before the target.
+async function testNavigation() {
+    const ws = { send() {} };
+    let w = await loadWorkflow({ present: new Set(), autonomy: true });
+    let state = { pipelineState: 3, startMode: 'tour' };
+    assert.equal(await w.wf.navigateTo(ws, state, R, 'Mostra9'), false, 'unknown target refused');
+    assert.equal(await w.wf.navigateTo(ws, { pipelineState: 4 }, R, 'Mostra1'), false, 'paused: refused');
+    assert.equal(await w.wf.navigateTo(ws, { pipelineState: 3, startMode: 'balance' }, R, 'Mostra1'), false, 'balance: refused');
+    assert.equal(await w.wf.navigateTo(ws, state, R, 'Mostra1'), true);
+    assert.equal(state.startMode, 'full', 'old tour mode ends');
+    assert.equal(state.navTarget, 'Mostra1');
+    const go = w.log.commands.find(c => c.includes('target_location'));
+    assert.ok(/tour\/command std_msgs\/String "data: stop".*move_base\/cancel.*sleep 2.*target_location std_msgs\/String "data: Mostra1"/.test(go), go);
+    assert.ok(!go.includes("'"), 'no single quote');
+    await w.wf.stopNavigation(ws, state, R, 'pause');
+    assert.ok(w.log.commands[w.log.commands.length - 1].includes('move_base/cancel'));
+    assert.equal(await w.wf.retryNavigation(ws, state, R), true);
+    assert.equal(w.log.commands.filter(c => c.includes('target_location')).length, 2, 'retry resends the last target');
+    w = await loadWorkflow({ present: new Set() });
+    await w.wf.navigateTo(ws, { pipelineState: 3, startMode: 'full' }, R, 'DockStation');
+    assert.ok(!has(w.log.commands, /tour\/command/), 'ENABLED false: no autonomy tour command');
+}
+
 // A hung await leaves the event loop empty and node exits 0: fail unless the end is reached.
 process.exitCode = 1;
 (async () => {
@@ -355,6 +379,7 @@ process.exitCode = 1;
     await testAutoShutdownSetting();
     await testTour();
     await testAutonomyTour();
+    await testNavigation();
     console.log('startup fixes tests passed');
     process.exitCode = 0;
 })().catch(error => { console.error(error); process.exitCode = 1; });

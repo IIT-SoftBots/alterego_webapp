@@ -5,7 +5,7 @@ import { handleSecondButtonClick } from './handlerButtonClick/handleSecondButton
 
 // Importa le costanti e le funzioni utilities necessarie
 import { updateUI, loadComponent, closeAdminMenu, setVolume, closeVolumeMenu } from './utils.js';
-import { initSettingsPanel, openSettingsPanel, openStatusPanel } from './settingsPanel.js';
+import { initSettingsPanel, openSettingsPanel, openStatusPanel, openNavPanel } from './settingsPanel.js';
 import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, startBatteryCheck } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
@@ -150,6 +150,7 @@ async function initApp() {
     secondBtn.addEventListener('click',  () => handleSecondButtonClick(ws, state, robotName));
     settingsBtn.addEventListener('click',  () => openSettingsPanel());
     document.getElementById('statusBtn').addEventListener('click', () => openStatusPanel());
+    document.getElementById('navBtn').addEventListener('click', () => openNavPanel());
     initSettingsPanel({ getWs: () => ws, state, robotName });
     volumeBtn.addEventListener('click',  () => setVolume());
     closeBtn.addEventListener('click',  () => clickMonitorClose(monitor, unlockMonitor));

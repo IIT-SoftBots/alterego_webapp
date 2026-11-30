@@ -361,10 +361,30 @@ def s_emergency_button(sim):
     return 'state %s' % state().get('pipelineState')
 
 
+def s_navigation_menu(sim):
+    sim.reset()
+    start_full(sim)
+    sim.page.evaluate("() => { document.getElementById('navBtn').click(); }")
+    time.sleep(3)
+    sim.shot('navigation_menu')
+    sim.page.evaluate("() => document.querySelector('#navTargets [data-target=\"Mostra1\"]').click()")
+    pubs = lambda: [w for _, _, w in events() if w[0] == 'rostopic_pub']
+    wait(lambda: any(w[1].endswith('/target_location') and ' '.join(w[2:]) == 'data: Mostra1' for w in pubs()), 60, 'direct target sent')
+    p = pubs()
+    i_cancel = max(i for i, w in enumerate(p) if w[1].endswith('/move_base/cancel'))
+    i_target = max(i for i, w in enumerate(p) if w[1].endswith('/target_location'))
+    assert i_cancel < i_target, p
+    n = sum(1 for w in pubs() if w[1].endswith('/move_base/cancel'))
+    sim.page.evaluate("() => document.querySelector('#navPanel [data-nav=\"interrupt\"]').click()")
+    wait(lambda: sum(1 for w in pubs() if w[1].endswith('/move_base/cancel')) > n, 30, 'interrupt cancels the goal')
+    time.sleep(3)
+    sim.shot('navigation_menu_after')
+    return 'target after cancel; interrupt cancels'
+
 SCENARIOS = [s_base_down_at_load, s_base_hangs, s_happy_path, s_no_duplicate_launches, s_imu_first_launch_fails, s_stt_never_then_retry,
              s_stt_after_relaunch, s_roscore_fails, s_navigation_missing, s_face_tracker_missing, s_tts_floods_stdout,
              s_double_click_start, s_start_without_motion, s_tour_then_pause, s_low_battery_at_dock,
-             s_low_battery_setting_off, s_restart_speech, s_emergency_button]
+             s_low_battery_setting_off, s_restart_speech, s_emergency_button, s_navigation_menu]
 
 
 def main():
