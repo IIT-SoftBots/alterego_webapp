@@ -13,7 +13,7 @@ function anyCommand(name, known = {}) {
 
 const EVENT_RE = /^([a-z]+\.)?[a-z_]{2,40}$/;  // server whitelist in src/webapp.js
 
-async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false }) {
+async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' } }) {
     const log = { launches: [], events: [], popups: [], order: [], commands: [], calls: [] };
     const cfg = { autoShutdownOnDock: true, headMotion: true, gestures: true, ...settings };
     let ids = 0;
@@ -38,6 +38,7 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
         './batterymonitor.js': { batteryMonitor: {
             updateFSMState() {}, timerIsSet: () => false, getState: () => 0,
             checkNeedChargeTrigger: () => false, getNeedCharge: () => false, getPowerAlert: () => true,
+            setShouldAutoRestart(v) { log.autoRestart = v; },
             getBatteryLevel: () => 50, getReadingAgeMs: () => null, getIsCharging: () => false, getIsDocked: () => false,
             ...battery
         } },
@@ -64,7 +65,8 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
         }
     }, {
         // Collapse the owner's fixed sleeps so tests run fast.
-        setTimeout: (fn) => setTimeout(fn, 0), setInterval: () => 0, clearInterval() {}
+        setTimeout: (fn) => setTimeout(fn, 0), setInterval: () => 0, clearInterval() {},
+        fetch: async () => ({ ok: true, json: async () => ({ output: tourOut.value }) }), updateUI() {}
     });
     return { wf, log };
 }
@@ -362,6 +364,32 @@ async function testNavigation() {
     assert.ok(!has(w.log.commands, /tour\/command/), 'ENABLED false: no autonomy tour command');
 }
 
+// Tour return home: a change to HOME with a tour reason docks without a second DockStation; a latched HOME, or our
+// own DockStation (dock_requested), does nothing.
+async function testTourHome() {
+    const ws = { send() {} };
+    const tour = st => `data: "${JSON.stringify(st).replace(/"/g, '\\"')}"`;
+    const tourOut = { value: tour({ state: 'HOME', reason: 'tour_complete_go_home' }) };
+    const w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut });
+    const state = { pipelineState: 3, startMode: 'full' };
+    let t = 0;
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'latched HOME at the first read: no dock');
+    tourOut.value = tour({ state: 'NAVIGATING', station: 'Mostra2' });
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false);
+    tourOut.value = tour({ state: 'HOME', reason: 'dock_requested' });
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'our own DockStation: no dock');
+    tourOut.value = tour({ state: 'NAVIGATING' });
+    await w.wf.checkTourHome(ws, state, R, t += 5000);
+    tourOut.value = tour({ state: 'HOME', reason: 'tour_complete_go_home' });
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), true, 'tour went home: dock');
+    for (let i = 0; i < 50 && !w.log.calls.includes('docking'); i++) await new Promise(r => setTimeout(r, 5));
+    assert.ok(w.log.calls.includes('docking'), 'charger alignment runs');
+    assert.ok(!has(w.log.commands, /target_location.*DOCK_STATION/), 'no second DockStation');
+    assert.equal(w.log.autoRestart, false, 'tour complete: no auto restart');
+    assert.ok(has(w.log.launches, /rosnode kill \/robot_adriano.*STOP_FACE_RECOGNITION/), "face nodes stopped");
+    assert.equal(w.wf.isTourGoHome({ state: 'HOME', reason: 'low_battery_go_home' }), true);
+}
+
 // A hung await leaves the event loop empty and node exits 0: fail unless the end is reached.
 process.exitCode = 1;
 (async () => {
@@ -380,6 +408,7 @@ process.exitCode = 1;
     await testTour();
     await testAutonomyTour();
     await testNavigation();
+    await testTourHome();
     console.log('startup fixes tests passed');
     process.exitCode = 0;
 })().catch(error => { console.error(error); process.exitCode = 1; });
