@@ -1,6 +1,6 @@
 import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer, waitForNodes} from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
-import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE } from './constants.js';
+import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE, AUTONOMY } from './constants.js';
 import { showLoading, updateUI } from './utils.js';
 import { logStartupEvent, newStartupAttemptId } from './startupLog.js';
 import { loadSettings, getSetting } from './settings.js';
@@ -117,10 +117,82 @@ function stopPowerMonitor(){
     }
 }
 
+// --------------------- AUTONOMY (vision PC) --------------------------------- //
+// All of it is skipped while AUTONOMY.ENABLED is false (default).
+const AUTONOMY_SETUP = () => `${ROS_COMMANDS.SETUP_LOCAL} && ${AUTONOMY.ENV}`;
+// Shell test: the topic has at least one publisher / subscriber.
+// The webapp runs local commands as bash -c '<command>': these strings must not contain a single quote.
+const hasPublisher = topic => `rostopic info ${topic} 2>/dev/null | sed -n "/Publishers:/,/Subscribers:/p" | grep -q "^ [*] "`;
+const hasSubscriber = topic => `rostopic info ${topic} 2>/dev/null | sed -n "/Subscribers:/,\\$p" | grep -q "^ [*] "`;
+// Shell: wait up to 120 s for CHECK, then run CMD, or print what was missing and exit 1 (shows in the startup log).
+const waitThen = (check, cmd, what) =>
+    `for i in $(seq 120); do ${check} && break; sleep 1; done; if ${check}; then ${cmd}; else echo "${what} NOT started: inputs missing after 120 s"; exit 1; fi`;
+const toLog = (name, cmd) => `mkdir -p ${AUTONOMY.LOG} && ${cmd} > ${AUTONOMY.LOG}/${name}-$(date +%Y%m%d-%H%M%S).out 2>&1`;
+
+// Start (full mode) and resume. Not in the static and balance modes: no navigation there, so the tour cannot run.
+export async function startAutonomy(robotName, attemptId) {
+    if (!AUTONOMY.ENABLED) return;
+    const r = `/${robotName}`;
+    // Inputs: lidar scan (navigation) and head yaw (qb_manager) for the visitor distance; move_base for the tour;
+    // the speech2text node name the autonomy node expects as its bridge (production STT, speech2text_multilang.launch).
+    const ready = [hasPublisher(`${r}/scan`), hasPublisher(`${r}/left/meas_neck_shaft`),
+        `rosnode list | grep -qx ${r}/speech2text`,
+        `timeout 3 rostopic echo -n1 ${r}/move_base/status >/dev/null 2>&1`].join(' && ');
+    logStartupEvent(attemptId, 'startup.service', { stage: 'autonomy', outcome: 'dispatched' });
+    sendLocalCommand(`${AUTONOMY_SETUP()} && export ROBOT_NAME=${robotName} && ` + waitThen(ready,
+        toLog('autonomy', `roslaunch adriano_autonomy autonomy.launch ${AUTONOMY.ARGS} enable_social_events:=${AUTONOMY.WAVE}`), 'autonomy'),
+        { attemptId, stage: 'autonomy' });
+
+    if (!AUTONOMY.WAVE) return;
+    // Wave detector: frames (annotated_faces from face_recognition), detections, and the pose endpoint on adriano-desktop.
+    const waveReady = [hasPublisher(`${r}/annotated_faces`), hasPublisher(`${r}/detections`),
+        `timeout 3 bash -c "</dev/tcp/${AUTONOMY.FRAME_HOST}/${AUTONOMY.FRAME_PORT}" 2>/dev/null`].join(' && ');
+    logStartupEvent(attemptId, 'startup.service', { stage: 'wave_detector', outcome: 'dispatched' });
+    sendLocalCommand(`${AUTONOMY_SETUP()} && export ROBOT_NAME=${robotName} && ` + waitThen(waveReady,
+        toLog('wave_detector', `roslaunch adriano_autonomy wave_detection.launch enable:=true camera_frame:=zed_left_672x376 host:=${AUTONOMY.FRAME_HOST} port:=${AUTONOMY.FRAME_PORT}`), 'wave detector'),
+        { attemptId, stage: 'wave_detector' });
+}
+
+// Pause, Home, Power Off and emergency: end the tour (its 10 Hz tick sends the move_base cancel), turn engagement off,
+// then (unless keepNode) stop the nodes and their roslaunch parents. Safe to call when nothing runs.
+// keepNode: Home keeps the node alive until DockStation is sent, because the tour then re-publishes the robot's
+// pose on /initialpose (nav2points would otherwise assume the robot stands at Mostra1).
+export async function stopAutonomy(robotName, keepNode = false) {
+    if (!AUTONOMY.ENABLED) return;
+    const r = `/${robotName}`;
+    const kill = keepNode ? '' : `sleep 2; rosnode kill ${AUTONOMY.NODE} ${r}${AUTONOMY.DETECTOR}; pkill -INT -f "[r]oslaunch adriano_autonomy"; `;
+    sendLocalCommand(`${AUTONOMY_SETUP()} && timeout 5 rostopic pub -1 ${r}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: stop"; ` +
+        `timeout 5 rosservice call ${AUTONOMY.NODE}/enable_engagement false; ${kill}true`);
+    await new Promise(r => setTimeout(r, keepNode ? 2000 : 4000));
+}
+
+// Settings "Start Tour" with AUTONOMY.ENABLED: "start" to the autonomy node's tour, never the old tour.
+// "start" is refused while another move_base goal is active (the drive to Mostra1 after a start), so it is
+// re-sent until tour/status shows a running state, for up to about 100 s (below Node's 120 s request limit).
+async function startAutonomyTour(robotName, attemptId) {
+    const r = `/${robotName}`;
+    stopTour(robotName);   // the two tours must never run together
+    const node = await waitForNodes([AUTONOMY.NODE], 180000);   // its launch waits up to 120 s for its inputs
+    logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_node', outcome: node.ready ? 'passed' : 'failed' });
+    if (!node.ready) return false;
+    const topic = `${r}${AUTONOMY.TOUR_TOPIC}`;
+    logStartupEvent(attemptId, 'tour.phase', { stage: 'autonomy_tour_start', outcome: 'dispatched' });
+    const res = await sendLocalCommand(`${AUTONOMY_SETUP()} && for i in $(seq 20); do ${hasSubscriber(topic)} && break; sleep 1; done; ` +
+        `for i in $(seq 18); do timeout 5 rostopic pub -1 ${topic} std_msgs/String "data: start" >/dev/null 2>&1; sleep 1; ` +
+        `S=$(timeout 3 rostopic echo -n1 ${r}${AUTONOMY.TOUR_STATUS} 2>/dev/null); ` +
+        `echo "$S" | grep -qE "NAVIGATING|DWELL|RETRY" && { echo "$S"; exit 0; }; done; echo "$S"; exit 1`,
+        { attemptId, stage: 'autonomy_tour_start' }, true);
+    const ok = !!(res && res.success);
+    logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_tour_start', outcome: ok ? 'passed' : 'failed',
+        detail: ((res && res.output) || '').slice(0, 200) });
+    return ok;
+}
+
 // --------------------- PROCEDURES --------------------------------- //
 async function stopRobot(ws, attemptId) {
 
     stopPowerMonitor(); // Need max. 1500 ms to close
+    if (AUTONOMY.ENABLED) await stopAutonomy(await getRobotName());
 
     // Kill everything
     logStartupEvent(attemptId, 'shutdown.phase', { stage: 'cleanup', outcome: 'dispatched' });
@@ -146,7 +218,8 @@ async function deactivateRobot(ws) {
 
     stopPowerMonitor(); // Need max. 1500 ms to close
 
-    // Kill everything
+    // Emergency: kill everything at once; no wait for the autonomy stop (CLEANUP's rosnode kill -a ends its nodes too).
+    if (AUTONOMY.ENABLED) getRobotName().then(name => stopAutonomy(name));
     sendCommand(ROS_COMMANDS.CLEANUP);
     
     // Popup - Wait nodes have been killed
@@ -303,6 +376,12 @@ export async function startTour(ws, state, robotName, attemptId = newStartupAtte
     }
     showLoading(true);
     try {
+        if (AUTONOMY.ENABLED) {
+            // New tour (autonomy node, started by the full start). The old tour never starts.
+            const ok = await startAutonomyTour(robotName, attemptId);
+            if (ok) setStartMode(ws, state, 'tour');
+            return ok;
+        }
         const ok = await launchTourNodes(robotName, attemptId);
         if (ok) setStartMode(ws, state, 'tour');
         else stopTour(robotName);
@@ -431,6 +510,9 @@ export async function standUpProcedures(ws, robotName, attemptId, { navigation =
     if (!targetAccepted) return false;
     await new Promise(r => setTimeout(r, 4000));
 
+    // Autonomy last, full mode only: it waits on the vision for scan, head yaw, speech2text and move_base before it starts.
+    await startAutonomy(robotName, attemptId);
+
     return true;
 }
 
@@ -510,6 +592,7 @@ export async function stopRobotMovement(ws, robotName){
 export async function goHomeProcedures(ws, robotName) {
 
     // Send Home
+    await stopAutonomy(robotName, true);   // tour stop + engagement off; the node stays for the pose restore
 
     // Stop Face Tracking and Recognition (to do before adjust docking)
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION}`);
@@ -522,6 +605,7 @@ export async function goHomeProcedures(ws, robotName) {
     // Navigation from current position to home room
     sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`);  // Doubled to be sure
     await new Promise(r => setTimeout(r, 4000));
+    await stopAutonomy(robotName);   // now the node, the detector and their roslaunch parents (pose restored 0.4 s after DockStation)
 
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.SAY_MOVE_OVER}`);
     await new Promise(r => setTimeout(r, 1000));
@@ -699,6 +783,9 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
         return false;
     }
 
+    // Autonomy again, full start only (it waits for its inputs on the vision; the tour stays idle until a new "start")
+    if (!state.startMode || state.startMode === 'full' || state.startMode === 'tour') await startAutonomy(robotName, attemptId);
+
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.WORK_MODE);
     logStartupEvent(attemptId, 'resume.complete', { pipelineState: state.pipelineState });
@@ -712,6 +799,9 @@ export async function pauseProcedures(ws, state, robotName) {
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
+
+    // Stop autonomy first: the tour drives move_base and would keep driving through Pause.
+    await stopAutonomy(robotName);
 
     // Stop Face Recognition
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION}`);

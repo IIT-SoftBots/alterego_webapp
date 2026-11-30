@@ -89,6 +89,38 @@ export let LAUNCH_COMMANDS = {
     }
 };
 
+// Autonomy (adriano_autonomy, VISION PC): proactivity, the autonomy tour, visitor distance, wave detector.
+// OFF by default. Set ENABLED (and WAVE) to true only with the owner's permission: the node can speak and,
+// after "start" on /<robot>/tour/command, drive. The package is not in the vision catkin workspace: ENV points at the
+// trial copy, which must hold the 2026-11-30 autonomy.launch (it declares every argument in ARGS; roslaunch
+// refuses an undeclared one).
+// With ENABLED true the Settings "Start Tour" sends "start" to this tour; the old alterego_interaction tour never starts.
+const AUTONOMY_SRC = '~/adriano-trial-20261123/autonomy/src';
+export const AUTONOMY = {
+    ENABLED: false,
+    WAVE: false,   // wave detector; needs frame_receiver.py on adriano-desktop TCP 8131 and the face_recognition frame patch
+    // /usr/bin first: the nodes use "#!/usr/bin/env python3" and need the system Python with rospy, not a conda one.
+    ENV: `export PATH=/usr/bin:$PATH ROS_PACKAGE_PATH=${AUTONOMY_SRC}:$ROS_PACKAGE_PATH PYTHONPATH=${AUTONOMY_SRC}/adriano_autonomy/src:$PYTHONPATH`,
+    // output="screen" nodes: their output goes to a file, not to the webapp's 32 MiB exec buffer (full = child killed).
+    LOG: '~/.ros/log/webapp_launch',
+    // The values of launch/onsite_20261130.launch (RAG proxy 3337, context intents, lidar visitor range), except:
+    // enable_base_follow false (it drives cmd_vel; owner: keep off), head sorry / idle looks false (they need
+    // head_motion.py --serve, which the webapp does not start). enable_social_events is added from WAVE.
+    ARGS: 'proactivity_url:=http://10.70.114.3:3337/proxy/proactivity enable_engagement:=true ' +
+          'proactivity_response_field:=answer proactivity_language_uppercase:=true ' +
+          'proactivity_context_intent:=true enable_visitor_range:=true handshake_distance_m:=1.5 ' +
+          'enable_tour:=true engage_idle_s:=1.0 tour_engage_while_moving:=true tour_ask_way:=true ' +
+          'tour_ask_way_scan:=true proactivity_languages:=it,en,es regreet:=true reply_window_s:=5.0 ' +
+          'cooldown_s:=1.0 enable_base_follow:=false enable_head_sorry:=false enable_head_idle_looks:=false ' +
+          'social_camera_frame:=zed_left_672x376',
+    FRAME_HOST: '10.70.114.3',
+    FRAME_PORT: 8131,
+    NODE: '/adriano_autonomy',
+    DETECTOR: '/social_gesture_detector',   // under /<robot>
+    TOUR_TOPIC: '/tour/command',            // under /<robot> (tour.py: base + "tour/command"), std_msgs/String
+    TOUR_STATUS: '/tour/status',            // under /<robot>, latched JSON {"state": ...}
+};
+
 // Function to update all launch commands with the current AlterEgoVersion
 export function updateLaunchCommands() {
     // Core Nodes

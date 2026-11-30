@@ -13,7 +13,7 @@ function anyCommand(name, known = {}) {
 
 const EVENT_RE = /^([a-z]+\.)?[a-z_]{2,40}$/;  // server whitelist in src/webapp.js
 
-async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settings = {} }) {
+async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false }) {
     const log = { launches: [], events: [], popups: [], order: [], commands: [], calls: [] };
     const cfg = { autoShutdownOnDock: true, headMotion: true, gestures: true, ...settings };
     let ids = 0;
@@ -25,7 +25,8 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
     const wf = await loadModule('workflow.js', {
         './api.js': {
             sendCommand: async (cmd) => { log.commands.push(cmd); log.order.push(cmd); return true; },
-            sendLocalCommand: (cmd) => { log.launches.push(cmd); log.order.push(cmd); onLaunch(cmd); return never; },
+            sendLocalCommand: (cmd, _s, wait) => { log.launches.push(cmd); log.order.push(cmd); onLaunch(cmd);
+                return wait ? Promise.resolve({ success: true, output: 'data: "{\\"state\\": \\"NAVIGATING\\"}"' }) : never; },
             getRobotName: async () => R, initializeIMU: async () => { log.calls.push('imu'); return true; },
             handleDockingMovement: async () => { log.calls.push('docking'); return true; },
             initializeSystem: async () => { log.calls.push('system'); return true; },
@@ -46,7 +47,10 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
                 BREATH: 'launch_breath', SAY_TIRED: 'launch_say_tired', NAVIGATION: 'launch_nav', ROSCORE: 'launch_roscore',
                 TOUR_NAVIGATION: 'launch_tour_nav', TOUR_STATE_MACHINE: 'launch_tour_sm',
                 TOUR_NODES: ['/obstacle_manager', '/navigation_server', '/top_level_state_machine_node'] }),
-            STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3, PAUSED: 4 }
+            STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3, PAUSED: 4 },
+            AUTONOMY: { ENABLED: autonomy, WAVE: false, ENV: 'autoenv', LOG: 'log', ARGS: 'args', NODE: '/adriano_autonomy',
+                DETECTOR: '/social_gesture_detector', TOUR_TOPIC: '/tour/command', TOUR_STATUS: '/tour/status',
+                FRAME_HOST: 'h', FRAME_PORT: 1 }
         },
         './utils.js': { showLoading() {}, updateUI() {} },
         './settings.js': { loadSettings: async () => cfg, getSetting: k => cfg[k] },
@@ -307,6 +311,33 @@ async function testTour() {
     assert.ok(has(log.launches, /rosnode kill .*top_level_state_machine_node/), 'pause stops the tour');
 }
 
+// AUTONOMY.ENABLED: Start Tour sends "start" to the autonomy tour, never the old tour; balance starts no autonomy;
+// pause and home stop it. ENABLED false: no autonomy command at all.
+async function testAutonomyTour() {
+    const NAV = [`/${R}/move_base`, `/${R}/navigation`];
+    const AUTO = '/adriano_autonomy';
+    let w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV, AUTO]), autonomy: true });
+    let state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await w.wf.startTour({ send() {} }, state, R, 'a'), true);
+    assert.equal(state.startMode, 'tour');
+    assert.ok(!has(w.log.launches, /launch_tour_nav|launch_tour_sm/), 'old tour never starts');
+    assert.ok(has(w.log.launches, /tour\/command std_msgs\/String "data: start"/), 'start sent to the autonomy tour');
+    assert.ok(w.log.launches.every(c => !c.includes("'")), 'no single quote in local commands');
+    await w.wf.pauseProcedures({ send() {} }, state, R);
+    assert.ok(has(w.log.launches, /tour\/command std_msgs\/String "data: stop".*rosnode kill \/adriano_autonomy/), 'pause stops the tour and the node');
+
+    w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), autonomy: true });
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a', 'balance'), true);
+    assert.ok(!has(w.log.launches, /autonomy\.launch/), 'balance start: no autonomy');
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'b'), true);
+    assert.ok(has(w.log.launches, /roslaunch adriano_autonomy autonomy\.launch args enable_social_events:=false/), 'full start: autonomy');
+
+    w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]) });
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'c'), true);
+    await w.wf.pauseProcedures({ send() {} }, { pipelineState: 3, startMode: 'full' }, R);
+    assert.ok(!has(w.log.launches, /autonomy|tour\/command/), 'ENABLED false: no autonomy command');
+}
+
 // A hung await leaves the event loop empty and node exits 0: fail unless the end is reached.
 process.exitCode = 1;
 (async () => {
@@ -323,6 +354,7 @@ process.exitCode = 1;
     await testStartModes();
     await testAutoShutdownSetting();
     await testTour();
+    await testAutonomyTour();
     console.log('startup fixes tests passed');
     process.exitCode = 0;
 })().catch(error => { console.error(error); process.exitCode = 1; });
