@@ -1,6 +1,6 @@
 import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer, waitForNodes} from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
-import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE, AUTONOMY, NAVIGATION_TARGETS } from './constants.js';
+import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE, AUTONOMY, NAVIGATION_TARGETS, NAVIGATION_POSES } from './constants.js';
 import { showLoading, updateUI } from './utils.js';
 import { logStartupEvent, newStartupAttemptId } from './startupLog.js';
 import { loadSettings, getSetting } from './settings.js';
@@ -262,9 +262,25 @@ export const navCommands = {
     stop: robotName => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${NAV_STOP(`/${robotName}`)}`,
     go: (robotName, target) => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${NAV_STOP(`/${robotName}`)}; ` +
         `sleep 2; timeout 10 rostopic pub -1 /${robotName}/target_location std_msgs/String "data: ${target}"`,
-    // Three readings in parallel (each 3 s max, /grep-command allows 5 s), one prefixed line each:
-    // MB = last move_base goal (id, status code, text), GR = nav2points goal_reached, TOUR = tour/status (latched).
+    // "Sono a <stop>": stop everything, set the AMCL pose to that stop (covariance as nav2points), clear the costmaps.
+    // The robot does not move. Stamp 0: AMCL then uses the latest transform.
+    relocalize: (robotName, name) => {
+        const p = NAVIGATION_POSES[name];
+        const cov = Array.from({ length: 36 }, (_, i) => (i % 7 === 0 ? 0.1 : 0)).join(', ');
+        return `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${NAV_STOP(`/${robotName}`)}; sleep 1; ` +
+            `timeout 5 rostopic pub -1 /initialpose geometry_msgs/PoseWithCovarianceStamped "{header: {frame_id: map}, ` +
+            `pose: {pose: {position: {x: ${p.x}, y: ${p.y}, z: 0.0}, orientation: {x: 0.0, y: 0.0, z: ${p.qz}, w: ${p.qw}}}, ` +
+            `covariance: [${cov}]}}"; sleep 1; timeout 10 rosservice call /${robotName}/move_base/clear_costmaps`;
+    },
+    // "Sblocca e riprova": stop, clear the costmaps (obstacles that are gone), then the last target again.
+    unstuck: (robotName, target) => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${NAV_STOP(`/${robotName}`)}; ` +
+        `timeout 10 rosservice call /${robotName}/move_base/clear_costmaps; sleep 2; ` +
+        `timeout 10 rostopic pub -1 /${robotName}/target_location std_msgs/String "data: ${target}"`,
+    // Four readings in parallel (each 3 s max, /grep-command allows 5 s), one prefixed line each:
+    // MB = last move_base goal (id, status code, text), GR = nav2points goal_reached, TOUR = tour/status (latched),
+    // AMCL = amcl_pose covariance (AMCL publishes only after it updates, so nothing while the robot stands still).
     status: robotName => `${ROS_COMMANDS.SETUP} && R=/${robotName}; ` +
+        `{ timeout 3 rostopic echo -n1 $R/amcl_pose/pose/covariance 2>/dev/null | head -1 | sed "s/^/AMCL /"; } & ` +
         `{ timeout 3 rostopic echo -n1 $R/move_base/status 2>/dev/null | grep -E "^      id:|^    status: [0-9]|^    text:" | tail -3 | sed "s/^ */MB /"; } & ` +
         `{ timeout 3 rostopic echo -n1 $R/goal_reached 2>/dev/null | grep "^data:" | sed "s/^/GR /"; } & ` +
         `{ timeout 3 rostopic echo -n1 $R${AUTONOMY.TOUR_STATUS} 2>/dev/null | grep "^data:" | sed "s/^/TOUR /"; } & wait`
@@ -291,6 +307,27 @@ export async function stopNavigation(ws, state, robotName, mode, attemptId = new
     setNav(ws, state, { navMode: mode });
     logStartupEvent(attemptId, 'nav.stop', { outcome: 'dispatched', detail: mode });
     return sendCommand(navCommands.stop(robotName), { attemptId, stage: 'nav_stop' });
+}
+
+// "Sono a <stop>": manual relocalization. No motion; the tour and any goal stop first.
+export async function relocalizeAt(ws, state, robotName, name, attemptId = newStartupAttemptId()) {
+    if (!NAVIGATION_POSES[name]) return false;
+    if (state.pipelineState != STATE.WORK_MODE && state.pipelineState != STATE.PAUSED) return false;
+    if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
+    setNav(ws, state, { navMode: 'interrupt' });
+    logStartupEvent(attemptId, 'nav.relocalize', { outcome: 'dispatched', detail: name });
+    return sendCommand(navCommands.relocalize(robotName, name), { attemptId, stage: 'nav_relocalize' });
+}
+
+// "Sblocca e riprova": clear the costmaps, then the last target again (same guards as a target).
+export async function unstuckNavigation(ws, state, robotName, attemptId = newStartupAttemptId()) {
+    const target = state.navTarget;
+    if (!NAVIGATION_TARGETS.includes(target)) return false;
+    if (state.pipelineState != STATE.WORK_MODE || (state.startMode && state.startMode !== 'full' && state.startMode !== 'tour')) return false;
+    if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
+    setNav(ws, state, { navMode: 'going' });
+    logStartupEvent(attemptId, 'nav.unstuck', { outcome: 'dispatched', detail: target });
+    return sendCommand(navCommands.unstuck(robotName, target), { attemptId, stage: 'nav_unstuck' });
 }
 
 // Riprova: the last target again.

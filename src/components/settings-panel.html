@@ -78,6 +78,11 @@
       <button class="sg-action warn" data-nav="interrupt">Interrompi</button>
       <button class="sg-action" data-nav="retry">Riprova</button>
     </div>
+    <div class="sg-group">Il robot si è perso o è bloccato</div>
+    <div id="navLocTargets" class="sg-tiles"></div>
+    <div class="sg-tiles"><button class="sg-action warn" data-nav="unstuck">Sblocca e riprova</button></div>
+    <div class="sg-note">"Sono a …": metti il robot su quel punto, girato come al solito, poi premi. Il robot non si muove; la mappa viene ripulita.
+      "Sblocca e riprova": ripulisce la mappa dagli ostacoli e rimanda l'ultimo obiettivo. Se la localizzazione è "persa", usa prima "Sono a …".</div>
     <div class="sg-note">Pausa e Interrompi fermano il robot (annullano l'obiettivo). Riprova rimanda l'ultimo obiettivo.
       Un obiettivo diretto ferma prima il tour. DockStation porta il robot davanti alla base; per l'aggancio e la ricarica usa "Torna in base".</div>
   </div>

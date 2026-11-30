@@ -128,6 +128,12 @@ export const AUTONOMY = {
 // Mostra2-4 exist only inside the autonomy tour (tour.py); add a name here only after it is in points.yaml,
 // otherwise nav2points ignores it silently.
 export const NAVIGATION_TARGETS = ['Mostra1', 'DockStation'];
+// "Sono a ..." (manual relocalization): the same poses as points.yaml (position x, y; orientation z, w), which
+// nav2points also publishes on /initialpose. check_commands.mjs compares them with points.yaml.
+export const NAVIGATION_POSES = {
+    Mostra1: { x: 3.16955267863259, y: -3.4008164258714526, qz: -0.4194101132105157, qw: 0.9077968698650279 },
+    DockStation: { x: 0.5, y: 0.2, qz: 0.9996061873276811, qw: 0.02 }
+};
 
 // Function to update all launch commands with the current AlterEgoVersion
 export function updateLaunchCommands() {

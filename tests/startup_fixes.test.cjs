@@ -52,7 +52,8 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
             AUTONOMY: { ENABLED: autonomy, WAVE: false, ENV: 'autoenv', LOG: 'log', ARGS: 'args', NODE: '/adriano_autonomy',
                 DETECTOR: '/social_gesture_detector', TOUR_TOPIC: '/tour/command', TOUR_STATUS: '/tour/status',
                 FRAME_HOST: 'h', FRAME_PORT: 1 },
-            NAVIGATION_TARGETS: ['Mostra1', 'DockStation']
+            NAVIGATION_TARGETS: ['Mostra1', 'DockStation'],
+            NAVIGATION_POSES: { Mostra1: { x: 3.1, y: -3.4, qz: -0.4, qw: 0.9 }, DockStation: { x: 0.5, y: 0.2, qz: 0.99, qw: 0.02 } }
         },
         './utils.js': { showLoading() {}, updateUI() {} },
         './settings.js': { loadSettings: async () => cfg, getSetting: k => cfg[k] },
@@ -390,6 +391,22 @@ async function testTourHome() {
     assert.equal(w.wf.isTourGoHome({ state: 'HOME', reason: 'low_battery_go_home' }), true);
 }
 
+// "Sono a" and "Sblocca e riprova".
+async function testRelocalize() {
+    const ws = { send() {} };
+    const w = await loadWorkflow({ present: new Set(), autonomy: true });
+    const state = { pipelineState: 3, startMode: 'full', navTarget: 'Mostra1' };
+    assert.equal(await w.wf.relocalizeAt(ws, state, R, 'Nowhere'), false);
+    assert.equal(await w.wf.relocalizeAt(ws, state, R, 'Mostra1'), true);
+    const c = w.log.commands[w.log.commands.length - 1];
+    assert.ok(/tour\/command.*"data: stop".*move_base\/cancel.*\/initialpose .*x: 3.1, y: -3.4.*z: -0.4, w: 0.9.*clear_costmaps/.test(c), c);
+    assert.ok(!c.includes("'") && !c.includes('target_location'), 'no quote, no motion');
+    assert.equal(await w.wf.unstuckNavigation(ws, state, R), true);
+    const u = w.log.commands[w.log.commands.length - 1];
+    assert.ok(/move_base\/cancel.*clear_costmaps.*target_location std_msgs\/String "data: Mostra1"/.test(u), u);
+    assert.equal(await w.wf.unstuckNavigation(ws, { pipelineState: 4, navTarget: 'Mostra1' }, R), false, 'paused: no motion');
+}
+
 // A hung await leaves the event loop empty and node exits 0: fail unless the end is reached.
 process.exitCode = 1;
 (async () => {
@@ -409,6 +426,7 @@ process.exitCode = 1;
     await testAutonomyTour();
     await testNavigation();
     await testTourHome();
+    await testRelocalize();
     console.log('startup fixes tests passed');
     process.exitCode = 0;
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,9 +1,9 @@
 // Settings and Status panels (Admin Menu). Touch screen only: big buttons, no typed input.
 import { batteryMonitor } from './batterymonitor.js';
-import { ROS_COMMANDS, STATE, NAVIGATION_TARGETS } from './constants.js';
+import { ROS_COMMANDS, STATE, NAVIGATION_TARGETS, NAVIGATION_POSES } from './constants.js';
 import { showSyncedPopup } from './api.js';
 import { loadSettings, saveSetting } from './settings.js';
-import { applyHeadMotion, stopBreath, startBreathNow, restartSpeech, navCommands, navigateTo, stopNavigation, retryNavigation } from './workflow.js';
+import { applyHeadMotion, stopBreath, startBreathNow, restartSpeech, navCommands, navigateTo, stopNavigation, retryNavigation, relocalizeAt, unstuckNavigation } from './workflow.js';
 import { handleStartMode } from './handlerButtonClick/handleMainButtonClick.js';
 import { closeAdminMenu } from './utils.js';
 
@@ -144,11 +144,21 @@ async function refreshNav() {
     const gr = (pick('GR ')[0] || '').replace('data:', '').trim();
     let tour = null;
     try { tour = JSON.parse(JSON.parse((pick('TOUR ')[0] || '').replace(/^data:\s*/, ''))); } catch (error) { tour = null; }
+    // AMCL: x and y variance (covariance[0], [7]) and yaw variance ([35]) -> standard deviations.
+    let loc = null;
+    try {
+        const c = JSON.parse((pick('AMCL ')[0] || '').trim());
+        if (Array.isArray(c) && c.length === 36) loc = { xy: Math.sqrt(Math.max(c[0], c[7])), yaw: Math.sqrt(c[35]) * 180 / Math.PI };
+    } catch (error) { loc = null; }
+    const locOk = loc ? (loc.xy < 0.5 && loc.yaw < 20 ? true : false) : null;
+    const locText = loc ? `${loc.xy < 0.5 && loc.yaw < 20 ? 'buona' : (loc.xy < 1.5 ? 'incerta' : 'persa')} · ±${loc.xy.toFixed(2)} m ±${Math.round(loc.yaw)}°`
+        : 'nessun aggiornamento (robot fermo?)';
     const mbOk = out === null ? null : (code === '' ? true : ['0', '1', '3'].includes(code));
     $('#navState').innerHTML =
         tile('Obiettivo', state.navTarget ? true : null, state.navTarget ? `${state.navTarget} · ${NAV_MODE[state.navMode] || ''}` : 'nessuno') +
         tile('move_base', mbOk, out === null ? 'non raggiungibile' : (code === '' ? 'nessun obiettivo' :
             `${GOAL_STATUS[Number(code)] || code}${owner ? ' · ' + owner : ''}${text ? ' · ' + text : ''}`)) +
+        tile('Localizzazione', locOk, locText) +
         tile('nav2points', gr === '' ? null : gr === 'True', gr === '' ? 'fermo' : (gr === 'True' ? 'arrivato' : 'in viaggio')) +
         tile('Tour', tour ? !['NAVIGATING', 'RETRY', 'DWELL', 'PAUSED'].includes(tour.state) : null,
             tour ? `${tour.state}${tour.station ? ' · ' + tour.station : ''}` : 'non attivo') +
@@ -172,6 +182,17 @@ async function onNavTarget(target) {
 async function onNavCommand(cmd) {
     const ws = ctx.getWs();
     // Stop commands always go out (also when the state is unclear): they only cancel goals.
+    if (cmd === 'unstuck') {
+        if (!navAllowed() || !ctx.state.navTarget) {
+            await showSyncedPopup(ws, { title: 'Sblocca e riprova', text: ctx.state.navTarget ? 'Avvia prima il robot (avvio completo).' : 'Nessun obiettivo da ripetere.', icon: 'info' });
+            return;
+        }
+        const ok = await showSyncedPopup(ws, { title: 'Sblocca e riprova', text: `Il robot riparte verso ${ctx.state.navTarget}. Libera lo spazio. Continuare?`,
+            icon: 'warning', showCancelButton: true, confirmButtonText: 'OK', cancelButtonText: 'Annulla' });
+        if (ok) await unstuckNavigation(ws, ctx.state, ctx.robotName);
+        refreshNav();
+        return;
+    }
     if (cmd === 'retry') {
         if (!navAllowed() || !ctx.state.navTarget) {
             await showSyncedPopup(ws, { title: 'Riprova', text: ctx.state.navTarget ? 'Avvia prima il robot (avvio completo).' : 'Nessun obiettivo da ripetere.', icon: 'info' });
@@ -181,6 +202,18 @@ async function onNavCommand(cmd) {
     } else {
         await stopNavigation(ws, ctx.state, ctx.robotName, cmd);
     }
+    refreshNav();
+}
+
+async function onRelocalize(name) {
+    const ws = ctx.getWs();
+    if (ctx.state.pipelineState != STATE.WORK_MODE && ctx.state.pipelineState != STATE.PAUSED) {
+        await showSyncedPopup(ws, { title: 'Localizzazione', text: 'Avvia prima il robot.', icon: 'info' });
+        return;
+    }
+    const ok = await showSyncedPopup(ws, { title: `Sono a ${name}`, text: `Il robot è davvero su ${name}, girato come al solito? Il robot si ferma e la sua posizione viene reimpostata.`,
+        icon: 'warning', showCancelButton: true, confirmButtonText: 'Sì', cancelButtonText: 'Annulla' });
+    if (ok) await relocalizeAt(ws, ctx.state, ctx.robotName, name);
     refreshNav();
 }
 
@@ -228,6 +261,8 @@ export function initSettingsPanel(context) {
     }));
     $('#navTargets').innerHTML = NAVIGATION_TARGETS.map(t => `<button class="sg-action" data-target="${t}">${t}</button>`).join('');
     document.querySelectorAll('#navTargets [data-target]').forEach(b => b.addEventListener('click', () => onNavTarget(b.dataset.target)));
+    $('#navLocTargets').innerHTML = Object.keys(NAVIGATION_POSES).map(t => `<button class="sg-action" data-loc="${t}">Sono a ${t}</button>`).join('');
+    document.querySelectorAll('#navLocTargets [data-loc]').forEach(b => b.addEventListener('click', () => onRelocalize(b.dataset.loc)));
     document.querySelectorAll('#navPanel [data-nav]').forEach(b => b.addEventListener('click', () => onNavCommand(b.dataset.nav)));
     $('#settingsPanel [data-action="refreshLog"]').addEventListener('click', refreshLog);
     $('#settingsPanel [data-action="restartSpeech"]').addEventListener('click', onRestartSpeech);
