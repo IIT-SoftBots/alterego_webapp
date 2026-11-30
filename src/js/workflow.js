@@ -538,9 +538,10 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName) {
     if (maxLinDistance == 0.0){
         //while (!batteryMonitor.getIsCharging()){
             if (batteryMonitor.getBatteryLevel() < 20) {
+                // Low battery at the dock: the robot says it is tired, then STAYS ON and charges (state DOCKED).
+                // 2026-11-30: it used to power off both NUCs 15 s later, with no confirmation (seen on 30/11 at 12:18).
+                // Power Off stays available on the Spegni button.
                 sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.SAY_TIRED}`);
-                await new Promise(r => setTimeout(r, 15000));
-                robotPowerOffClick(ws, state, false);
             }   
             //await new Promise(r => setTimeout(r, 60000));   // 1 minute
         //}
