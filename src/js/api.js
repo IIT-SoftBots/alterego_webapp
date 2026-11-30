@@ -1000,9 +1000,16 @@ export function initializeWebSocket(state, updateUI) {
  * @param {boolean} [popupData.allowEscapeKey] - Allow ESC key to close
  * @returns {Promise<boolean>} True if confirmed, false otherwise
  */
+// Time this page last opened its own popup. The server broadcasts the state after every message, so a stateUpdate
+// sent just before a popup (e.g. startFailed, then "Startup incomplete") comes back without activePopup a few ms
+// after the popup opened; main.js must not close it then (seen in the sim: the popup closed after 9 ms).
+let ownPopupAt = 0;
+export const ownPopupAgeMs = () => Date.now() - ownPopupAt;
+
 export function showSyncedPopup(ws, popupData) {
     // Evita duplicati
     if (Swal.isVisible()) return Promise.resolve(false);
+    ownPopupAt = Date.now();
     
     // Notifica altri client
     ws.send(JSON.stringify({

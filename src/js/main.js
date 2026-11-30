@@ -6,7 +6,7 @@ import { handleSecondButtonClick } from './handlerButtonClick/handleSecondButton
 // Importa le costanti e le funzioni utilities necessarie
 import { updateUI, loadComponent, closeAdminMenu, setVolume, closeVolumeMenu } from './utils.js';
 import { initSettingsPanel, openSettingsPanel, openStatusPanel, openNavPanel } from './settingsPanel.js';
-import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, startBatteryCheck } from './api.js';
+import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, startBatteryCheck, ownPopupAgeMs } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
 import { overrideInitRobotState, restartAuto } from './workflow.js';
@@ -67,7 +67,8 @@ function initWebSocket() {
             resolveFirstState();
             
             // Gestione sincronizzata dei popup
-            if (!state.uiState.activePopup && Swal.isVisible()) {
+            // ponytail: 1.5 s grace for our own new popup; a real remote close inside that window is missed (rare).
+            if (!state.uiState.activePopup && Swal.isVisible() && ownPopupAgeMs() > 1500) {
                 Swal.close();  // Chiudi popup se non più attivo
             }
             else if (state.uiState.activePopup) {
