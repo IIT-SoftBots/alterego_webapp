@@ -788,6 +788,9 @@ export async function robotPowerOffClick(ws, state, do_check = true, attemptId =
     return true;
 }
 
+// Home: the operator's button ("Torna in base") and the low-battery return. The webapp has no go-home of its own
+// at the end of a tour: with AUTONOMY.ENABLED the final return home belongs to the autonomy tour program
+// (owner, 2026-11-30). Do not add one here.
 export async function robotHomeClick(ws, state, robotName) {
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
