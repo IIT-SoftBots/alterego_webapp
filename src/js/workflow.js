@@ -45,14 +45,16 @@ function homeAndShow(ws, state, robotName, sendDock = true) {
 }
 
 // --------------------- Tour return home (AUTONOMY.ENABLED, tour_go_home) --------------------------------- //
-// The tour publishes DockStation on target_location itself and reports {"state": "HOME", "reason": ...} on
-// /<robot>/tour/status (latched). reason "dock_requested" means somebody else sent DockStation (our Home button,
-// the Navigazione menu): not a tour return. Any other reason (tour_complete_go_home, a battery reason) is.
-// Then the webapp runs its normal Home steps without a second DockStation: face and speech nodes off, its line,
-// the charger alignment (dockingProcedures), DOCKED.
-const TOUR_DRIVING = ['NAVIGATING', 'PAUSED', 'RETRY', 'DWELL', 'GO_HOME'];
+// Contract: adriano_autonomy docs/TOUR_STATUS.md. The tour publishes DockStation on target_location itself and
+// reports {"state": "HOME", "go_home": "tour_go_home_<why>", ...} on /<robot>/tour/status (latched, 10 Hz).
+// HOME with go_home null (reason "dock_requested") means somebody else sent DockStation (our Home button, the
+// Navigazione menu): not a tour return. On a tour return the webapp runs its normal Home steps without a second
+// DockStation: face and speech nodes off, its line, the charger alignment (dockingProcedures), DOCKED.
+const TOUR_DRIVING = ['NAVIGATING', 'PAUSED', 'RETRY', 'DWELL', 'GO_HOME'];   // "running": not IDLE, STOPPED, HOME
+const TOUR_HOME_TIMEOUT_MS = 120000;   // battery return left to the tour: our own Home after this
 let lastTourStatus = null;      // last tour/status read in WORK_MODE (null: none yet)
 let tourHomeDeadline = null;    // battery return handed to the tour: fallback time for our own Home
+let tourHomeDone = false;       // this start's tour return already docked (both triggers see the same HOME)
 let tourCheckAt = 0, tourCheckBusy = false;
 
 export const tourStatusCommand = robotName =>
@@ -63,7 +65,19 @@ export function parseTourStatus(out) {
 }
 
 export function isTourGoHome(st) {
-    return !!st && st.state === 'HOME' && !!st.reason && st.reason !== 'dock_requested';
+    return !!st && st.state === 'HOME' && typeof st.go_home === 'string' && st.go_home.startsWith('tour_go_home_');
+}
+
+async function readTourStatus(robotName) {
+    try {
+        const r = await fetch('/grep-command', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ command: tourStatusCommand(robotName) }) });
+        const st = r.ok ? parseTourStatus((await r.json()).output) : null;
+        if (st) lastTourStatus = st;
+        return st;
+    } catch (error) {
+        return null;
+    }
 }
 
 export async function checkTourHome(ws, state, robotName, now = Date.now()) {
@@ -71,28 +85,55 @@ export async function checkTourHome(ws, state, robotName, now = Date.now()) {
     tourCheckBusy = true;
     tourCheckAt = now + 3000;
     try {
-        if (tourHomeDeadline !== null && now >= tourHomeDeadline) {
+        const waiting = tourHomeDeadline !== null;
+        const before = lastTourStatus;
+        const st = await readTourStatus(robotName);
+        // Only a change to HOME: a latched HOME from before this start (or one already handled) must not dock again.
+        // While a battery return is left to the tour, a HOME at the first read counts too.
+        if (st && isTourGoHome(st) && !tourHomeDone && (waiting || (before && before.state !== 'HOME'))) {
+            tourHomeDone = true;
+            const battery = waiting || st.go_home === 'tour_go_home_battery';
             tourHomeDeadline = null;
-            logStartupEvent(newStartupAttemptId(), 'battery.home_fallback', { detail: 'tour did not report HOME in 60 s' });
+            batteryMonitor.setShouldAutoRestart(battery);
+            logStartupEvent(newStartupAttemptId(), 'tour.home', { detail: `reason=${st.go_home} auto_restart=${battery}` });
+            homeAndShow(ws, state, robotName, false);
+            return true;
+        }
+        if (waiting && now >= tourHomeDeadline) {
+            tourHomeDeadline = null;
+            logStartupEvent(newStartupAttemptId(), 'battery.home_fallback',
+                { detail: `no tour HOME in ${TOUR_HOME_TIMEOUT_MS / 1000} s, tour=${st ? st.state : 'none'}` });
             homeAndShow(ws, state, robotName);   // stopAutonomy first, then our DockStation
             return true;
         }
-        const r = await fetch('/grep-command', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ command: tourStatusCommand(robotName) }) });
-        const st = r.ok ? parseTourStatus((await r.json()).output) : null;
-        if (!st) return false;
-        const before = lastTourStatus;
-        lastTourStatus = st;
-        // Only a change to HOME: a latched HOME from before this start (or our own Home) must not dock again.
-        if (!isTourGoHome(st) || !before || before.state === 'HOME') return false;
-        const battery = tourHomeDeadline !== null || /batter/i.test(st.reason);
-        tourHomeDeadline = null;
-        batteryMonitor.setShouldAutoRestart(battery);
-        logStartupEvent(newStartupAttemptId(), 'tour.home', { detail: `reason=${st.reason} auto_restart=${battery}` });
-        homeAndShow(ws, state, robotName, false);
-        return true;
+        return false;
     } finally {
         tourCheckBusy = false;
+    }
+}
+
+// need_for_charge Home. One trigger only (docs/TOUR_STATUS.md): the running autonomy tour goes home on the same
+// condition, 0-2 s apart. Then no DockStation, no "stop" to the tour, no autonomy kill here (a stop in GO_HOME
+// cancels the tour's go-home); checkTourHome docks on its HOME, or runs our own Home after TOUR_HOME_TIMEOUT_MS.
+// Tour not running (IDLE, STOPPED, no status) or AUTONOMY off: our own Home, as before. Returns the path taken.
+export async function needChargeHome(ws, state, robotName) {
+    const st = AUTONOMY.ENABLED ? ((await readTourStatus(robotName)) || lastTourStatus) : null;
+    if (isTourGoHome(st) && tourHomeDone) {
+        logStartupEvent(newStartupAttemptId(), 'battery.home_skipped', { detail: 'tour return already docking' });
+        return 'skipped';
+    } else if (isTourGoHome(st)) {
+        tourHomeDone = true;
+        logStartupEvent(newStartupAttemptId(), 'tour.home', { detail: `reason=${st.go_home} auto_restart=true path=need_for_charge` });
+        homeAndShow(ws, state, robotName, false);
+        return 'tour_home';
+    } else if (st && TOUR_DRIVING.includes(st.state)) {
+        tourHomeDeadline = Date.now() + TOUR_HOME_TIMEOUT_MS;
+        logStartupEvent(newStartupAttemptId(), 'battery.home_by_tour', { detail: `tour=${st.state} wait_s=${TOUR_HOME_TIMEOUT_MS / 1000}` });
+        return 'wait_tour';
+    } else {
+        logStartupEvent(newStartupAttemptId(), 'battery.home_webapp', { detail: `tour=${st ? st.state : 'none'}` });
+        homeAndShow(ws, state, robotName);
+        return 'webapp';
     }
 }
 
@@ -123,14 +164,7 @@ async function startPowerMonitor(ws, state, robotName){
 
                         // Send Home to Charge
                         batteryMonitor.setShouldAutoRestart(true);
-                        if (AUTONOMY.ENABLED && lastTourStatus && TOUR_DRIVING.includes(lastTourStatus.state)) {
-                            // The running tour goes home by itself (tour_go_home): no second DockStation.
-                            // checkTourHome docks when the tour reports HOME, or sends Home itself after 60 s.
-                            tourHomeDeadline = Date.now() + 60000;
-                            logStartupEvent(newStartupAttemptId(), 'battery.home_by_tour', { detail: `tour=${lastTourStatus.state}` });
-                        } else {
-                            homeAndShow(ws, state, robotName);
-                        }
+                        await needChargeHome(ws, state, robotName);
                     }
 
                     if (fsmState == STATE.DOCKED && !batteryMonitor.getNeedCharge() && batteryMonitor.getShouldAutoRestart()){
@@ -658,7 +692,7 @@ export async function standUpProcedures(ws, robotName, attemptId, { navigation =
     await new Promise(r => setTimeout(r, 4000));
 
     // Autonomy last, full mode only: it waits on the vision for scan, head yaw, speech2text and move_base before it starts.
-    lastTourStatus = null; tourHomeDeadline = null;
+    lastTourStatus = null; tourHomeDeadline = null; tourHomeDone = false;
     await startAutonomy(robotName, attemptId);
 
     return true;
@@ -936,7 +970,7 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
     }
 
     // Autonomy again, full start only (it waits for its inputs on the vision; the tour stays idle until a new "start")
-    if (!state.startMode || state.startMode === 'full' || state.startMode === 'tour') { lastTourStatus = null; await startAutonomy(robotName, attemptId); }
+    if (!state.startMode || state.startMode === 'full' || state.startMode === 'tour') { lastTourStatus = null; tourHomeDone = false; await startAutonomy(robotName, attemptId); }
 
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.WORK_MODE);

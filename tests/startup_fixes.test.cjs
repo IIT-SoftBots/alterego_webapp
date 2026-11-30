@@ -365,30 +365,90 @@ async function testNavigation() {
     assert.ok(!has(w.log.commands, /tour\/command/), 'ENABLED false: no autonomy tour command');
 }
 
-// Tour return home: a change to HOME with a tour reason docks without a second DockStation; a latched HOME, or our
-// own DockStation (dock_requested), does nothing.
+// Tour return home (adriano_autonomy docs/TOUR_STATUS.md): a change to HOME with go_home "tour_go_home_*" docks
+// without a second DockStation; a latched HOME, or our own DockStation (dock_requested, go_home null), does nothing.
+const tourMsg = st => `data: "${JSON.stringify(st).replace(/"/g, '\\"')}"`;
+const TOUR_HOME = { state: 'HOME', reason: 'tour_go_home_battery', go_home: 'tour_go_home_battery' };
+async function waitFor(pred) { for (let i = 0; i < 100 && !pred(); i++) await new Promise(r => setTimeout(r, 5)); }
+
 async function testTourHome() {
     const ws = { send() {} };
-    const tour = st => `data: "${JSON.stringify(st).replace(/"/g, '\\"')}"`;
-    const tourOut = { value: tour({ state: 'HOME', reason: 'tour_complete_go_home' }) };
+    const tourOut = { value: tourMsg(TOUR_HOME) };
     const w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut });
     const state = { pipelineState: 3, startMode: 'full' };
     let t = 0;
     assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'latched HOME at the first read: no dock');
-    tourOut.value = tour({ state: 'NAVIGATING', station: 'Mostra2' });
+    tourOut.value = tourMsg({ state: 'NAVIGATING', station: 'Mostra2', go_home: null });
     assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false);
-    tourOut.value = tour({ state: 'HOME', reason: 'dock_requested' });
+    tourOut.value = tourMsg({ state: 'HOME', reason: 'dock_requested', go_home: null });
     assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'our own DockStation: no dock');
-    tourOut.value = tour({ state: 'NAVIGATING' });
-    await w.wf.checkTourHome(ws, state, R, t += 5000);
-    tourOut.value = tour({ state: 'HOME', reason: 'tour_complete_go_home' });
+    tourOut.value = tourMsg({ state: 'GO_HOME', reason: 'conversation', go_home: 'tour_go_home_battery' });
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'GO_HOME held: wait');
+    tourOut.value = tourMsg(TOUR_HOME);
     assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), true, 'tour went home: dock');
-    for (let i = 0; i < 50 && !w.log.calls.includes('docking'); i++) await new Promise(r => setTimeout(r, 5));
+    await waitFor(() => w.log.calls.includes('docking'));
     assert.ok(w.log.calls.includes('docking'), 'charger alignment runs');
     assert.ok(!has(w.log.commands, /target_location.*DOCK_STATION/), 'no second DockStation');
-    assert.equal(w.log.autoRestart, false, 'tour complete: no auto restart');
+    assert.equal(w.log.autoRestart, true, 'battery return: auto restart');
     assert.ok(has(w.log.launches, /rosnode kill \/robot_adriano.*STOP_FACE_RECOGNITION/), "face nodes stopped");
-    assert.equal(w.wf.isTourGoHome({ state: 'HOME', reason: 'low_battery_go_home' }), true);
+    tourOut.value = tourMsg({ state: 'NAVIGATING', go_home: null });
+    await w.wf.checkTourHome(ws, state, R, t += 5000);
+    tourOut.value = tourMsg(TOUR_HOME);
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'one dock per start');
+}
+
+// need_for_charge with the autonomy tour: one trigger only.
+async function testNeedChargeHome() {
+    const ws = { send() {} };
+    const state = () => ({ pipelineState: 3, startMode: 'full' });
+    const dockSent = w => has(w.log.commands, /target_location.*DOCK_STATION/);
+    const tourStopSent = w => has(w.log.launches.concat(w.log.commands), /tour\/command.*stop/);
+    // 1. Tour running: no DockStation, no tour stop, no autonomy kill; dock on the tour's HOME.
+    let tourOut = { value: tourMsg({ state: 'NAVIGATING', go_home: null }) };
+    let w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut });
+    let st = state();
+    assert.equal(await w.wf.needChargeHome(ws, st, R), 'wait_tour');
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(!dockSent(w) && !tourStopSent(w) && !has(w.log.launches, /adriano_autonomy/), 'tour keeps its go-home');
+    tourOut.value = tourMsg({ state: 'GO_HOME', reason: 'conversation', go_home: 'tour_go_home_battery' });
+    assert.equal(await w.wf.checkTourHome(ws, st, R, Date.now() + 5000), false);
+    tourOut.value = tourMsg(TOUR_HOME);
+    assert.equal(await w.wf.checkTourHome(ws, st, R, Date.now() + 10000), true);
+    await waitFor(() => w.log.calls.includes('docking'));
+    assert.ok(w.log.calls.includes('docking') && !dockSent(w), 'docked without a second DockStation');
+    assert.ok(w.log.events.some(e => e.event === 'battery.home_by_tour'), 'path logged');
+    // 2. Tour already HOME when need_for_charge fires: dock now, no DockStation; the watcher does not dock again.
+    tourOut = { value: tourMsg(TOUR_HOME) };
+    w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut });
+    st = state();
+    assert.equal(await w.wf.needChargeHome(ws, st, R), 'tour_home');
+    assert.equal(await w.wf.checkTourHome(ws, st, R, Date.now() + 5000), false, 'no second dock');
+    await waitFor(() => w.log.calls.includes('docking'));
+    assert.ok(!dockSent(w));
+    // 3. Tour silent for 120 s: our own Home (DockStation).
+    tourOut = { value: tourMsg({ state: 'GO_HOME', reason: 'conversation', go_home: 'tour_go_home_battery' }) };
+    w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut });
+    st = state();
+    assert.equal(await w.wf.needChargeHome(ws, st, R), 'wait_tour');
+    assert.equal(await w.wf.checkTourHome(ws, st, R, Date.now() + 60000), false, 'still waiting at 60 s');
+    assert.equal(await w.wf.checkTourHome(ws, st, R, Date.now() + 121000), true, 'fallback at 120 s');
+    await waitFor(() => dockSent(w));
+    assert.ok(dockSent(w), 'own DockStation after the timeout');
+    assert.ok(w.log.events.some(e => e.event === 'battery.home_fallback'));
+    // 4. Tour idle or stopped: our own Home as before.
+    for (const idle of ['IDLE', 'STOPPED']) {
+        w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut: { value: tourMsg({ state: idle, go_home: null }) } });
+        assert.equal(await w.wf.needChargeHome(ws, state(), R), 'webapp', idle);
+        await waitFor(() => dockSent(w));
+        assert.ok(dockSent(w), `${idle}: own DockStation`);
+    }
+    // 5. AUTONOMY off: our own Home, no tour read.
+    w = await loadWorkflow({ present: new Set(), autonomy: false, tourOut: { value: tourMsg(TOUR_HOME) } });
+    assert.equal(await w.wf.needChargeHome(ws, state(), R), 'webapp');
+    await waitFor(() => dockSent(w));
+    assert.ok(dockSent(w), 'autonomy off: own DockStation');
+    assert.equal(w.wf.isTourGoHome({ state: 'HOME', reason: 'tour_complete_go_home', go_home: null }), false, 'prefix only');
+    assert.equal(w.wf.isTourGoHome({ state: 'HOME', go_home: 'something_else' }), false, 'prefix only');
 }
 
 // "Sono a" and "Sblocca e riprova".
@@ -426,6 +486,7 @@ process.exitCode = 1;
     await testAutonomyTour();
     await testNavigation();
     await testTourHome();
+    await testNeedChargeHome();
     await testRelocalize();
     console.log('startup fixes tests passed');
     process.exitCode = 0;
