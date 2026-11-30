@@ -217,7 +217,8 @@ def killall(args):
 
 
 def sudo(args):
-    stdin = '' if sys.stdin.isatty() else sys.stdin.read()
+    if not sys.stdin.isatty():
+        sys.stdin.read()  # drain the password pipe like real sudo
     event('SUDO', ' '.join(args), '(no real effect)')
 
 

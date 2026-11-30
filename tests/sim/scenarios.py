@@ -278,7 +278,7 @@ def s_tts_floods_stdout(sim):
     start_full(sim)
     assert state().get('pipelineState') == WORK_MODE, state()
     time.sleep(20)
-    nodes = http_json('/api/status')[0]
+    http_json('/api/status')[0]
     alive = any(l.endswith('.json') and 'text2speech' in open(FR + '/launches/' + l).read() for l in os.listdir(FR + '/launches'))
     assert alive, 'TTS launch must survive 64 MiB of output'
     assert not any(w[0] == 'roslaunch_exit' and w[1] == 'text2speech_prefetch.launch' for _, _, w in events())
