@@ -132,7 +132,7 @@ export const AUTONOMY = {
     ARGS: 'proactivity_url:=http://10.70.114.3:3337/proxy/proactivity enable_engagement:=true ' +
           'proactivity_response_field:=answer proactivity_language_uppercase:=true ' +
           'proactivity_context_intent:=true enable_visitor_range:=true handshake_distance_m:=1.5 ' +
-          'enable_tour:=true engage_idle_s:=1.0 tour_engage_while_moving:=true tour_ask_way:=true ' +
+          'enable_tour:=true engage_idle_s:=4.0 tour_engage_while_moving:=true tour_ask_way:=true ' +
           'tour_ask_way_scan:=true proactivity_languages:=it,en,es regreet:=true reply_window_s:=15.0 ' +
           'cooldown_s:=15.0 enable_base_follow:=false ' +
           'social_camera_frame:=zed_left_672x376 tour_go_home:=true enable_say_tired:=true ' +
