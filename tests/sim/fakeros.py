@@ -6,7 +6,7 @@ roscore, killall, sudo). The base and vision containers share /fakeros:
   master              exists while the fake roscore runs
   launches/<id>.json  nodes registered by one running launch
   kill/<id>           request to stop launch <id> (works across containers)
-  faults.json         per launch file: delay, never, fail, first_fail, spam_mb, exit_after
+  faults.json         per launch file: delay, never, fail, first_fail, spam_mb, exit_after, ignore_kill
   counts/<launch>     how many times each launch file was started
   topics/<topic>      last value published with rostopic pub
   events.log          one line per command, for the test assertions
@@ -174,7 +174,7 @@ def rosnode(args):
         event('rosnode_kill', ' '.join(targets))
         for launch in launches():
             if targets == ['-a'] or set(launch['nodes']) & set(targets):
-                if launch['key'] != 'roscore':
+                if launch['key'] != 'roscore' and not faults().get(launch['key'], {}).get('ignore_kill'):
                     open(path('kill', launch['id']), 'w').close()
 
 

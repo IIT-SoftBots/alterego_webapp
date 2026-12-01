@@ -53,9 +53,9 @@ export async function handleMainButtonClick(ws, state, robotName) {
             // The system is already active --> Play / Pause
 
             if (state.pipelineState == STATE.WORK_MODE){
-                // Clicked to Pause
-                pauseProcedures(ws, state, robotName);
-                state.isRunning = false;
+                // Clicked to Pause. Awaited: the button stays busy and the spinner stays until the nodes are gone.
+                // false = the pause did not complete: the robot stays in WORK_MODE (press Pausa again).
+                state.isRunning = !(await pauseProcedures(ws, state, robotName));
             }
             else {
                 // Clicked to Play

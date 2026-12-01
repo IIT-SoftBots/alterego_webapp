@@ -13,7 +13,7 @@ function anyCommand(name, known = {}) {
 
 const EVENT_RE = /^([a-z]+\.)?[a-z_]{2,40}$/;  // server whitelist in src/webapp.js
 
-async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' },
+async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' }, stuck = new Set(),
     waitReply = () => 'data: "{\\"state\\": \\"NAVIGATING\\"}"' }) {
     const log = { launches: [], events: [], popups: [], order: [], commands: [], calls: [] };
     const cfg = { autoShutdownOnDock: true, headMotion: true, gestures: true, ...settings };
@@ -22,11 +22,19 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
         const missing = nodes.filter(n => !present.has(n));
         return { ready: missing.length === 0, missing };
     };
+    // rosnode kill removes the named nodes (except the stuck ones), like the real graph.
+    const kills = cmd => { for (const m of cmd.matchAll(/rosnode kill ([^;&]+)/g)) {
+        for (const n of m[1].trim().split(/\s+/)) if (!stuck.has(n)) present.delete(n); } };
+    const waitForNodesGone = async (nodes, pattern) => {
+        log.order.push('gone_check'); log.goneChecks = (log.goneChecks || []).concat([pattern]);
+        const alive = nodes.filter(n => present.has(n));
+        return { gone: alive.length === 0, alive };
+    };
     const never = new Promise(() => {});
     const wf = await loadModule('workflow.js', {
         './api.js': {
-            sendCommand: async (cmd) => { log.commands.push(cmd); log.order.push(cmd); return true; },
-            sendLocalCommand: (cmd, _s, wait) => { log.launches.push(cmd); log.order.push(cmd); onLaunch(cmd);
+            sendCommand: async (cmd) => { log.commands.push(cmd); log.order.push(cmd); kills(cmd); return true; },
+            sendLocalCommand: (cmd, _s, wait) => { log.launches.push(cmd); log.order.push(cmd); kills(cmd); onLaunch(cmd);
                 if (!wait) return never;
                 // Like the shell: the old retry loop exits 1 unless the tour runs; waitReply plays tour/status.
                 const output = waitReply(cmd);
@@ -37,7 +45,7 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
             waitForPowerAlertTrigger: async () => true,
             showSyncedPopup: async (_ws, p) => { log.popups.push(p.title); return true; },
             targetReachedCheck: async () => true, checkNodeStatus: async () => true,
-            pingRemoteComputer: async () => true, waitForNodes
+            pingRemoteComputer: async () => true, waitForNodes, waitForNodesGone
         },
         './batterymonitor.js': { batteryMonitor: {
             updateFSMState() {}, timerIsSet: () => false, getState: () => 0,
@@ -48,7 +56,7 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
         } },
         './constants.js': {
             ROS_COMMANDS: { SETUP: 'base', SETUP_LOCAL: 'local', CLEAR_LOG: 'clear' },
-            LAUNCH_COMMANDS: anyCommand('', { TTS: 'launch_tts', STT2: 'launch_stt', FACE_TRACKING: 'launch_face',
+            LAUNCH_COMMANDS: anyCommand('', { KILL_SPEECH: `kill_speech; rosnode kill ${STT} ${TTS}`, TTS: 'launch_tts', STT2: 'launch_stt', FACE_TRACKING: 'launch_face',
                 BREATH: 'launch_breath', SAY_TIRED: 'launch_say_tired', NAVIGATION: 'launch_nav', ROSCORE: 'launch_roscore',
                 TOUR_NAVIGATION: 'launch_tour_nav', TOUR_STATE_MACHINE: 'launch_tour_sm',
                 TOUR_NODES: ['/obstacle_manager', '/navigation_server', '/top_level_state_machine_node'] }),
@@ -59,7 +67,7 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
             NAVIGATION_TARGETS: ['Mostra1', 'DockStation'],
             NAVIGATION_POSES: { Mostra1: { x: 3.1, y: -3.4, qz: -0.4, qw: 0.9 }, DockStation: { x: 0.5, y: 0.2, qz: 0.99, qw: 0.02 } }
         },
-        './utils.js': { showLoading() {}, updateUI() {} },
+        './utils.js': { showLoading(v) { log.order.push(`loading:${v}`); }, updateUI() {} },
         './settings.js': { loadSettings: async () => cfg, getSetting: k => cfg[k] },
         './startupLog.js': {
             logStartupEvent: (id, event, f) => {
@@ -74,6 +82,75 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
         fetch: async () => ({ ok: true, json: async () => ({ output: tourOut.value }) }), updateUI() {}
     });
     return { wf, log, cfg };
+}
+
+// Launches bring their node back (the default fake keeps the graph as given).
+const relaunching = present => c => {
+    if (/launch_tts/.test(c)) present.add(TTS);
+    if (/launch_stt/.test(c)) present.add(STT);
+    if (/autonomy\.launch/.test(c)) present.add('/adriano_autonomy');
+};
+
+// Pausa (owner 2026-12-01: the STT beeped after the screen showed the pause). Speech is stopped first, and PAUSED,
+// pause.complete and the end of the spinner come only after the nodes are gone. A node that stays: pause.failed.
+async function testPauseLifecycle() {
+    const AUTO = '/adriano_autonomy', DET = `/${R}/social_gesture_detector`;
+    let present = new Set([TTS, STT, AUTO, DET, '/rosout']);
+    let w = await loadWorkflow({ present, autonomy: true });
+    let state = { pipelineState: 3, startMode: 'full' };
+    const states = [];
+    const ws = { send: m => { const d = JSON.parse(m).data; if (d && 'pipelineState' in d) states.push(d.pipelineState); } };
+    assert.equal(await w.wf.pauseProcedures(ws, state, R), true);
+    assert.match(w.log.launches[0], /^local && export ROBOT_NAME=robot_adriano && kill_speech; rosnode kill .*speech2text/,
+        'the speech kill is the first command of the pause');
+    const o = w.log.order;
+    const i = re => o.findIndex(x => re.test(x));
+    assert.ok(i(/kill_speech/) < i(/data: stop/), 'speech before the tour stop');
+    assert.equal(o[0], 'pause.begin');
+    assert.ok(i(/^gone_check$/) > i(/data: stop/), 'the check runs after the kills');
+    assert.ok(i(/^pause\.complete$/) > i(/^gone_check$/), 'pause.complete after the check');
+    assert.ok(i(/^loading:false$/) > i(/^pause\.complete$/), 'the spinner stays until the pause is complete');
+    assert.deepEqual(states, [4]);
+    assert.equal(state.pipelineState, 4);
+    for (const n of [TTS, STT, AUTO, DET]) assert.ok(!present.has(n), `${n} gone`);
+    for (const p of w.log.goneChecks) for (const word of p.split('|')) assert.match(word, /^(\S*)\[[a-z]\]/, `bracketed pattern: ${word}`);
+
+    // speech2text ignores the kill: one more kill, then pause.failed, still WORK_MODE, popup, spinner off.
+    present = new Set([TTS, STT, AUTO, '/rosout']);
+    w = await loadWorkflow({ present, autonomy: true, stuck: new Set([STT]) });
+    state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await w.wf.pauseProcedures({ send() {} }, state, R), false);
+    assert.equal(state.pipelineState, 3, 'not paused');
+    assert.equal(w.log.launches.filter(c => /kill_speech/.test(c)).length, 2, 'one second kill');
+    assert.ok(w.log.events.some(e => e.event === 'pause.check' && e.outcome === 'retry'));
+    const failed = w.log.events.find(e => e.event === 'pause.failed');
+    assert.ok(failed && failed.detail.includes(STT), 'pause.failed names the node');
+    assert.ok(!w.log.events.some(e => e.event === 'pause.complete'));
+    assert.deepEqual(w.log.popups, ['Pausa non completata']);
+    assert.equal(w.log.order[w.log.order.length - 1], 'loading:false');
+
+    // Autonomy off: only the speech nodes are awaited.
+    present = new Set([TTS, STT, '/rosout']);
+    w = await loadWorkflow({ present });
+    assert.equal(await w.wf.pauseProcedures({ send() {} }, { pipelineState: 3, startMode: 'full' }, R), true);
+}
+
+// Riprendi: the spinner stays until the autonomy node runs; a missing node is logged and shown, not fatal.
+async function testResumeWaitsForAutonomy() {
+    const present = new Set(['/rosout']);
+    let w = await loadWorkflow({ present, autonomy: true, onLaunch: relaunching(present) });
+    let state = { pipelineState: 4, startMode: 'full' };
+    assert.equal(await w.wf.restartFromPauseProcedures({ send() {} }, state, R), true);
+    const o = w.log.order;
+    assert.ok(o.indexOf('resume.check') > o.findIndex(c => /autonomy\.launch/.test(c)));
+    assert.ok(o.indexOf('resume.check') < o.indexOf('resume.complete'));
+    assert.ok(w.log.events.some(e => e.event === 'resume.check' && e.outcome === 'passed'));
+    const p2 = new Set(['/rosout']);
+    w = await loadWorkflow({ present: p2, autonomy: true, onLaunch: c => { if (!/autonomy\.launch/.test(c)) relaunching(p2)(c); } });
+    state = { pipelineState: 4, startMode: 'full' };
+    assert.equal(await w.wf.restartFromPauseProcedures({ send() {} }, state, R), true);
+    assert.ok(w.log.events.some(e => e.event === 'resume.check' && e.outcome === 'failed' && e.detail === '/adriano_autonomy'));
+    assert.deepEqual(w.log.popups, ['Autonomia non partita']);
 }
 
 async function testBothPresent() {
@@ -465,7 +542,8 @@ async function testTourAutostart() {
     const auto = log => log.events.filter(e => e.event === 'tour.autostart').map(e => e.outcome + (e.detail ? ':' + e.detail : ''));
 
     const skip = (s, st, en = true, sw = true) => w.wf.tourAutostartSkip(en, sw, s, st);
-    let w = await loadWorkflow({ present: up(), autonomy: true });
+    const p0 = up();
+    let w = await loadWorkflow({ present: p0, autonomy: true, onLaunch: relaunching(p0) });
     assert.equal(skip({ pipelineState: 3, startMode: 'full' }, null), null);
     assert.equal(skip({ pipelineState: 3, startMode: 'full' }, { state: 'IDLE' }), null);
     assert.equal(skip({ pipelineState: 3, startMode: 'full' }, { state: 'STOPPED' }), null);
@@ -623,6 +701,8 @@ process.exitCode = 1;
     await testRelaunchOnlyMissing();
     await testStillMissingBlocksWorkMode();
     await testResumeStaysPaused();
+    await testPauseLifecycle();
+    await testResumeWaitsForAutonomy();
     await testOptionalNodesDoNotAbort();
     await testLaunchOutputGoesToFile();
     await testStartWaitsForBase();

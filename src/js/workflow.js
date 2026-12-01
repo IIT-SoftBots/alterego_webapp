@@ -1,4 +1,4 @@
-import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer, waitForNodes} from './api.js';
+import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer, waitForNodes, waitForNodesGone} from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE, AUTONOMY, NAVIGATION_TARGETS, NAVIGATION_POSES } from './constants.js';
 import { showLoading, updateUI } from './utils.js';
@@ -257,7 +257,10 @@ export async function stopAutonomy(robotName, keepNode = false) {
     if (!AUTONOMY.ENABLED) return;
     cancelTourStart();
     const r = `/${robotName}`;
-    const kill = keepNode ? '' : `sleep 2; rosnode kill ${AUTONOMY.NODE} ${r}${AUTONOMY.DETECTOR}; pkill -INT -f "[r]oslaunch adriano_autonomy"; `;
+    // The second pkill: a launch still waiting for its inputs (waitThen, up to 120 s) is a bash loop that ignores
+    // SIGINT; left alive it would start the node after the pause (found by the sim, 2026-12-01). SIGTERM ends it.
+    const kill = keepNode ? '' : `sleep 2; rosnode kill ${AUTONOMY.NODE} ${r}${AUTONOMY.DETECTOR}; pkill -INT -f "[r]oslaunch adriano_autonomy"; ` +
+        `pkill -TERM -f "[s]eq 120.*roslaunch adriano_autonomy"; `;
     sendLocalCommand(`${AUTONOMY_SETUP()} && timeout 5 rostopic pub -1 ${r}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: stop"; ` +
         `timeout 5 rosservice call ${AUTONOMY.NODE}/enable_engagement false; ${kill}true`);
     await new Promise(r => setTimeout(r, keepNode ? 2000 : 4000));
@@ -1060,7 +1063,17 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
     }
 
     // Autonomy again, full start only (it waits for its inputs on the vision; the tour stays idle until a new "start")
-    if (!state.startMode || state.startMode === 'full' || state.startMode === 'tour') { lastTourStatus = null; tourHomeDone = false; await startAutonomy(robotName, attemptId); }
+    if (AUTONOMY.ENABLED && (!state.startMode || state.startMode === 'full' || state.startMode === 'tour')) {
+        lastTourStatus = null; tourHomeDone = false;
+        await startAutonomy(robotName, attemptId);
+        // Spinner until the node (and the wave detector) run. Measured 2026-12-01: the node was up 7 s after dispatch.
+        // A miss does not keep the robot paused (speech works); it is logged and shown.
+        const nodes = [AUTONOMY.NODE, ...(AUTONOMY.WAVE ? [`/${robotName}${AUTONOMY.DETECTOR}`] : [])];
+        const up = await waitForNodes(nodes, RESUME_AUTONOMY_MS);
+        logStartupEvent(attemptId, 'resume.check', { stage: 'autonomy', outcome: up.ready ? 'passed' : 'failed', detail: up.missing.join(',') });
+        if (!up.ready) showSyncedPopup(ws, { title: 'Autonomia non partita',
+            text: `Non attivi dopo ${RESUME_AUTONOMY_MS / 1000} s: ${up.missing.join(', ')}. Il robot parla, ma il tour non partirà.`, icon: 'warning' });
+    }
 
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.WORK_MODE);
@@ -1073,13 +1086,33 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
     }
 }
 
+// Pausa. Owner 2026-12-01: "when pause it still did the beep". Measured that day: speech2text heard "Adriano"
+// 9.4 s after the press and beeped (play_sound); it was killed only 10.6 s after the press, because the speech
+// nodes were stopped last and not awaited, and the button handler did not await the pause either.
+// Now: speech is stopped first; PAUSED (and the end of the spinner) waits until these nodes are gone from
+// rosnode list AND their processes are gone on the vision PC; bounded, with one second kill, then pause.failed.
+const PAUSE_GONE_MS = 20000;
+const PAUSE_RETRY_MS = 10000;
+const RESUME_AUTONOMY_MS = 60000;
+// pgrep -f regex on the vision PC; one bracketed letter each (see waitForNodesGone).
+const PAUSE_PROCS = '[s]peech2text|[t]ext2speech|[a]utonomy_node|[s]ocial_gesture_detector|[r]oslaunch adriano_autonomy';
+const pauseNodes = robotName => [`/${robotName}/speech2text`, `/${robotName}/text2speech`,
+    ...(AUTONOMY.ENABLED ? [AUTONOMY.NODE, `/${robotName}${AUTONOMY.DETECTOR}`] : [])];
+
+// true = PAUSED and every speech/autonomy node is gone; false = not paused (state unchanged, popup shown).
 export async function pauseProcedures(ws, state, robotName) {
+    const attemptId = newStartupAttemptId();
+    logStartupEvent(attemptId, 'pause.begin', { pipelineState: state.pipelineState, detail: `mode=${state.startMode}` });
+    // Speech first, not awaited, so the autonomy stop below is not delayed: a live speech2text beeps on "Adriano".
+    const killSpeech = () => sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.KILL_SPEECH}`,
+        { attemptId, stage: 'kill_speech' });
+    killSpeech();
     cancelTourStart();   // a waiting tour start sends no further "start"
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
-
-    // Stop autonomy first: the tour drives move_base and would keep driving through Pause.
+    try {
+    // Then autonomy: the tour drives move_base and would keep driving through Pause.
     await stopAutonomy(robotName);
 
     // Stop Face Recognition
@@ -1091,18 +1124,31 @@ export async function pauseProcedures(ws, state, robotName) {
 
     // Stop Breath Rosbag
     sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_BREATH}`);
-    await new Promise(r => setTimeout(r, 2000));
 
-    // Stop Audio Services
-    stopAudio(ws, robotName);
-    await new Promise(r => setTimeout(r, 2000));
+    let check = await waitForNodesGone(pauseNodes(robotName), PAUSE_PROCS, PAUSE_GONE_MS);
+    if (!check.gone) {
+        logStartupEvent(attemptId, 'pause.check', { stage: 'nodes', outcome: 'retry', detail: check.alive.join(',').slice(0, 200) });
+        killSpeech();
+        await stopAutonomy(robotName);
+        check = await waitForNodesGone(pauseNodes(robotName), PAUSE_PROCS, PAUSE_RETRY_MS);
+    }
+    if (!check.gone) {
+        logStartupEvent(attemptId, 'pause.failed', { stage: 'nodes', pipelineState: state.pipelineState, detail: check.alive.join(',').slice(0, 200) });
+        showSyncedPopup(ws, {
+            title: 'Pausa non completata',
+            text: `Ancora attivi dopo ${(PAUSE_GONE_MS + PAUSE_RETRY_MS) / 1000} s: ${check.alive.join(', ')}. Il robot non è in pausa. Premi di nuovo Pausa, oppure Torna in base.`,
+            icon: 'error'
+        });
+        return false;
+    }
 
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.PAUSED);
-
-    showLoading(false);
-
+    logStartupEvent(attemptId, 'pause.complete', { pipelineState: state.pipelineState });
     return true;
+    } finally {
+        showLoading(false);
+    }
 }
 
 export async function dockingProcedures(ws, state, maxLinDistance, robotName) {

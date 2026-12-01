@@ -188,6 +188,43 @@ export async function waitForNodes(nodeNames, timeoutMs = 15000) {
 }
 
 /**
+ * Wait until the nodes are absent from rosnode list AND no process on this PC (the vision) matches procPattern
+ * (pgrep -f regex; bracket one letter, e.g. "[s]peech2text", so the pattern never matches the checking shell,
+ * and kill_speech.sh, which kills every command line containing "speech2text", never kills the check).
+ * A poll that fails counts as "still alive", never as "gone". Returns what is still alive on timeout.
+ */
+export async function waitForNodesGone(nodeNames, procPattern, timeoutMs = 20000) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+        let alive = [...nodeNames];
+        const controller = new AbortController();
+        const requestTimer = setTimeout(() => controller.abort(), 6000);
+        try {
+            const response = await fetch('/grep-command', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ command: `${ROS_COMMANDS.SETUP} && rosnode list` }),
+                signal: controller.signal
+            });
+            if (response.ok) {
+                const running = new Set(((await response.json()).output || '').split(/\r?\n/).map(name => name.trim()));
+                alive = nodeNames.filter(name => running.has(name));
+            }
+        } catch (error) {
+            // unknown: every node stays "alive"
+        } finally {
+            clearTimeout(requestTimer);
+        }
+        const procs = await sendLocalCommand(`pgrep -af "${procPattern}"; true`, undefined, true);
+        if (!procs || typeof procs.output !== 'string') alive.push('process check failed');
+        else alive.push(...procs.output.split('\n').map(l => l.trim()).filter(Boolean).map(l => `pid ${l.slice(0, 80)}`));
+        if (!alive.length) return { gone: true, alive };
+        if (Date.now() >= deadline) return { gone: false, alive };
+        await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+}
+
+/**
  * Checks connection with remote computer via ping
  * @returns {Promise<boolean>} True if connection successful, false otherwise
  */

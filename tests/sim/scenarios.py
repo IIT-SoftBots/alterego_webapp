@@ -320,6 +320,93 @@ def s_tour_then_pause(sim):
     wait(lambda: any(w[0] == 'rosnode_kill' and 'top_level_state_machine_node' in ' '.join(w) for _, _, w in events()), 30, 'pause stops the tour')
 
 
+def speech_alive():
+    for name in os.listdir(FR + '/launches'):
+        if name.endswith('.json'):
+            try:
+                if json.load(open(FR + '/launches/' + name))['key'] in ('speech2text_multilang.launch', 'text2speech_prefetch.launch'):
+                    return True
+            except (OSError, ValueError):
+                pass
+    return False
+
+
+def overlay(sim):
+    return sim.page.evaluate("() => getComputedStyle(document.getElementById('loadingOverlay')).display")
+
+
+def recent_events():
+    return [e['event'] for e in http_json('/api/startup-log/recent')[0]]
+
+
+def s_pause_lifecycle(sim):
+    # Owner 2026-12-01: the STT beeped after the screen showed the pause. Speech is stopped first, and the spinner
+    # and PAUSED wait until the speech launches are gone. Then Riprendi waits for speech (and autonomy) again.
+    sim.reset()
+    start_full(sim)
+    t0 = time.time()
+    sim.press('mainBtn')  # Pausa
+    busy_seen = False
+    while state().get('pipelineState') != PAUSED and time.time() - t0 < 90:
+        alive, ov = speech_alive(), overlay(sim)
+        busy_seen = busy_seen or ov == 'flex'   # the spinner starts after the base ping (~0.2 s after the tap)
+        if alive and busy_seen:
+            assert ov == 'flex', 'spinner must stay while a speech node runs (%.1f s after the tap)' % (time.time() - t0)
+            assert sim.ui()['main']['disabled'] is True, 'button busy during the pause'
+        time.sleep(0.3)
+    assert state().get('pipelineState') == PAUSED, state()
+    assert busy_seen, 'never saw the pause in progress'
+    assert not speech_alive(), 'PAUSED while a speech node runs'
+    wait(lambda: overlay(sim) == 'none' and sim.ui()['main']['text'] == 'Riprendi', 10, 'spinner off, Riprendi')
+    after = [w for t, _, w in events() if t >= t0]
+    # (the tour autostart may also kill the old tour nodes meanwhile: ignore those)
+    kill = lambda word: next(i for i, w in enumerate(after) if w[0] == 'rosnode_kill' and word in ' '.join(w))  # noqa: E731
+    stop = [i for i, w in enumerate(after) if w[0] == 'rostopic_pub' and w[1].endswith('/tour/command')]
+    assert kill('speech2text') < kill('adriano_autonomy'), 'speech kill before the autonomy kill'
+    assert not stop or stop[0] > kill('speech2text'), 'speech kill before the tour stop'
+    ev = recent_events()
+    assert 'pause.begin' in ev and 'pause.complete' in ev, ev
+    took = time.time() - t0
+    t1 = time.time()
+    sim.press('mainBtn')  # Riprendi
+    wait(lambda: state().get('pipelineState') == WORK_MODE, 200, 'resume')
+    assert speech_alive(), 'WORK_MODE without speech'
+    ev = recent_events()
+    assert 'resume.check' in ev and 'resume.complete' in ev, ev
+    return 'pause %.0f s; resume %.0f s; popups %s' % (took, time.time() - t1, sim.ui()['popups'])
+
+
+def s_pause_node_stuck(sim):
+    # speech2text ignores rosnode kill: after the bound, pause.failed, a popup, and the robot stays in WORK_MODE.
+    sim.reset(faults={'speech2text_multilang.launch': {'ignore_kill': True}})
+    start_full(sim)
+    t0 = time.time()
+    sim.press('mainBtn')  # Pausa
+    wait(lambda: 'Pausa non completata' in sim.ui()['popups'], 120, 'pause failure popup')
+    assert state().get('pipelineState') == WORK_MODE, state()
+    wait(lambda: overlay(sim) == 'none' and sim.ui()['main']['text'] == 'Pausa', 10, 'spinner off, Pausa again')
+    assert 'pause.failed' in recent_events()
+    return 'failed after %.0f s' % (time.time() - t0)
+
+
+def s_unlock_relock(sim):
+    # The lock relocks 30 s after the LAST touch, not 30 s after the unlock.
+    sim.reset()
+    def disp():
+        return sim.page.evaluate("() => document.getElementById('unlockOverlay').style.display")
+    assert disp() == 'block', 'locked after page load'
+    for _ in range(3):
+        sim.page.evaluate("() => document.getElementById('unlockOverlay').click()")
+    wait(lambda: disp() == 'none', 10, 'unlocked')
+    for _ in range(5):  # 50 s of touches every 10 s
+        time.sleep(10)
+        sim.page.evaluate("() => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))")
+        assert disp() == 'none', 'relocked while in use'
+    wait(lambda: disp() == 'block', 40, 'relock after 30 s idle')
+    ev = recent_events()
+    assert 'ui.unlock' in ev and 'ui.relock' in ev, ev
+
+
 def s_low_battery_at_dock(sim, auto=True):
     sim.reset(settings={'autoShutdownOnDock': auto})
     start_full(sim)
@@ -384,7 +471,8 @@ def s_navigation_menu(sim):
 SCENARIOS = [s_base_down_at_load, s_base_hangs, s_happy_path, s_no_duplicate_launches, s_imu_first_launch_fails, s_stt_never_then_retry,
              s_stt_after_relaunch, s_roscore_fails, s_navigation_missing, s_face_tracker_missing, s_tts_floods_stdout,
              s_double_click_start, s_start_without_motion, s_tour_then_pause, s_low_battery_at_dock,
-             s_low_battery_setting_off, s_restart_speech, s_emergency_button, s_navigation_menu]
+             s_low_battery_setting_off, s_restart_speech, s_emergency_button, s_navigation_menu,
+             s_pause_lifecycle, s_pause_node_stuck, s_unlock_relock]
 
 
 def main():
