@@ -588,6 +588,34 @@ async function testNeedChargeHome() {
     assert.equal(w.wf.isTourGoHome({ state: 'HOME', go_home: 'something_else' }), false, 'prefix only');
 }
 
+
+// Battery Home by the webapp (owner 2026-12-01): the handshake ends and the robot says the tired line BEFORE any node
+// stops and before DockStation; a navigation target and the Home steps also wait for the arm.
+async function testBatteryTiredLine() {
+    const ws = { send() {} };
+    const w = await loadWorkflow({ present: new Set([TTS, STT]), waitReply: c => /ego_speech/.test(c) ? 'tired_line=spoken\n' : '' });
+    assert.equal(await w.wf.needChargeHome(ws, { pipelineState: 3, startMode: 'full' }, R), 'webapp');
+    await waitFor(() => has(w.log.commands, /target_location.*DOCK_STATION/));
+    const order = w.log.order;
+    const line = order.findIndex(c => typeof c === 'string' && c.includes(`ego_speech std_msgs/String "it-it|NONE|${w.wf.TIRED_LINE}"`));
+    const cancel = order.findIndex(c => typeof c === 'string' && c.includes('handshake_cancel'));
+    const firstKill = order.findIndex(c => typeof c === 'string' && /rosnode kill|STOP_|tour\/command/.test(c));
+    const dock = order.findIndex(c => typeof c === 'string' && /target_location.*DOCK_STATION/.test(c));
+    assert.ok(cancel >= 0 && line >= 0, 'cancel and line sent');
+    assert.ok(cancel <= line && line < dock && (firstKill < 0 || line < firstKill), `order cancel ${cancel} line ${line} kill ${firstKill} dock ${dock}`);
+    const cmd = order[line];
+    assert.ok(cmd.indexOf('handshake_cancel') < cmd.indexOf('handshake_status') && cmd.indexOf('handshake_status') < cmd.indexOf('ego_speech'), 'arm first, then the line');
+    assert.ok(cmd.includes('"it-it|NONE|(EOS)"') && cmd.includes('grep -qx /robot_adriano/text2speech'), 'EOS and the no-TTS skip');
+    assert.ok(cmd.includes('say_tired_spoken'), 'no second tired sentence');
+    assert.ok(!cmd.includes("'"), 'no single quote');
+    assert.ok(w.log.events.some(e => e.event === 'battery.tired_line' && e.detail === 'tired_line=spoken'), 'logged');
+    assert.equal(w.wf.TIRED_LINE, 'Sono stanco, torno alla mia postazione di ricarica.');
+    const go = w.wf.navCommands.go(R, 'Mostra1');
+    assert.ok(go.indexOf('handshake_cancel') >= 0 && go.indexOf('handshake_status') < go.indexOf('target_location'), 'target waits for the arm');
+    assert.ok(w.wf.navCommands.unstuck(R, 'Mostra1').indexOf('handshake_status') < w.wf.navCommands.unstuck(R, 'Mostra1').indexOf('target_location'));
+    assert.ok(!go.includes("'"));
+}
+
 // Settings "Avvia il tour all'avvio" (tourAutostart): a full Start and a Riprendi send "start" once; switch off,
 // static/balance, a tour already running, or Start Tour's own full start send nothing extra.
 async function testTourAutostart() {
@@ -773,6 +801,7 @@ process.exitCode = 1;
     await testNavigation();
     await testTourHome();
     await testNeedChargeHome();
+    await testBatteryTiredLine();
     await testRelocalize();
     await testTourAutostart();
     await testTourWaitsForStartupDrive();

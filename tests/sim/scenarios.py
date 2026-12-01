@@ -523,12 +523,34 @@ def s_head_stack_off(sim):
     assert launched('face_tracking.launch') == 2 and not any(a[0] != 'stop' for _, a in head_events()), head_events()
 
 
+def s_battery_home_says_tired(sim):
+    """Owner 2026-12-01: need_for_charge in WORK_MODE (no tour): cancel the handshake and say the tired line before
+    the Home steps stop any node or send DockStation."""
+    sim.reset()
+    start_full(sim)
+    battery(need_for_charge=True, battery_level=6.0, is_docked=False)
+    wait(lambda: any(w[0] == 'rostopic_pub' and 'target_location' in w[1] and 'DockStation' in ' '.join(w[2:])
+                     for _, _, w in events()), 180, 'DockStation sent')
+    ev = [(w[0], ' '.join(w[1:])) for _, _, w in events()]
+    i = lambda pred: next((k for k, e in enumerate(ev) if pred(e)), -1)
+    start = max(k for k, e in enumerate(ev) if e[0] == 'roslaunch')  # after the last launch of the start
+    cancel = i(lambda e: e[0] == 'rostopic_pub' and 'handshake_cancel' in e[1])
+    line = i(lambda e: e[0] == 'rostopic_pub' and 'ego_speech' in e[1] and 'Sono stanco' in e[1])
+    eos = i(lambda e: e[0] == 'rostopic_pub' and 'ego_speech' in e[1] and '(EOS)' in e[1])
+    kill = i(lambda e: e[0] == 'rosnode_kill' and ev.index(e) > start)
+    dock = i(lambda e: e[0] == 'rostopic_pub' and 'target_location' in e[1] and 'DockStation' in e[1])
+    assert 0 <= cancel < line < eos and line < dock and (kill < 0 or line < kill), (cancel, line, eos, kill, dock)
+    log = http_json('/api/startup-log/recent')[0]
+    tl = next(e for e in log if e['event'] == 'battery.tired_line')
+    return 'cancel %d line %d eos %d kill %d dock %d %s' % (cancel, line, eos, kill, dock, tl.get('detail'))
+
+
 SCENARIOS = [s_base_down_at_load, s_base_hangs, s_happy_path, s_no_duplicate_launches, s_imu_first_launch_fails, s_stt_never_then_retry,
              s_stt_after_relaunch, s_roscore_fails, s_navigation_missing, s_face_tracker_missing, s_tts_floods_stdout,
              s_double_click_start, s_start_without_motion, s_tour_then_pause, s_low_battery_at_dock,
              s_low_battery_setting_off, s_restart_speech, s_emergency_button, s_navigation_menu,
              s_pause_lifecycle, s_pause_node_stuck, s_unlock_relock, s_head_stack_on, s_head_stack_balance,
-             s_head_stack_off]
+             s_head_stack_off, s_battery_home_says_tired]
 
 
 def main():

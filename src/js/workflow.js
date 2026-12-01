@@ -103,6 +103,7 @@ export async function checkTourHome(ws, state, robotName, now = Date.now()) {
             tourHomeDeadline = null;
             logStartupEvent(newStartupAttemptId(), 'battery.home_fallback',
                 { detail: `no tour HOME in ${TOUR_HOME_TIMEOUT_MS / 1000} s, tour=${st ? st.state : 'none'}` });
+            await sayTiredBeforeHome(robotName);
             homeAndShow(ws, state, robotName);   // stopAutonomy first, then our DockStation
             return true;
         }
@@ -110,6 +111,40 @@ export async function checkTourHome(ws, state, robotName, now = Date.now()) {
     } finally {
         tourCheckBusy = false;
     }
+}
+
+// Owner 2026-12-01: the base never drives while a handshake runs. Measured 13:32 that day: the battery Home started
+// while the arm was out; the Home steps killed the hand detector and the robot left with the arm extended, silent.
+// Cancel it (gesture_control handshake_cancel: an empty id cancels any) and wait up to 6 s for the arm
+// (handshake_status lowering, aborted or done; latched). No status (no handshake since the manager started) or a
+// finished one: no wait. A shell fragment, no single quotes: it runs on the vision (local) and on the base.
+export const HANDSHAKE_CLEAR = r => `{ timeout 5 rostopic pub -1 ${r}/handshake_cancel std_msgs/String "{}" >/dev/null 2>&1 & } ; ` +
+    `hs_end=$((SECONDS+6)); while [ $SECONDS -lt $hs_end ]; do hs=$(timeout 2 rostopic echo -n1 ${r}/handshake_status 2>/dev/null); ` +
+    `[ -z "$hs" ] && break; echo "$hs" | grep -Eq "lowering|aborted|done" && break; sleep 0.5; done`;
+
+// Battery Home by the webapp (owner 2026-12-01): before any node stops, the handshake ends (HANDSHAKE_CLEAR) and the
+// robot says TIRED_LINE, then the Home steps run once the voice is done (finished_speaking, or is_speaking True then
+// False; 8 s at most after the line is sent). No text2speech node: no line, no wait. The autonomy said its own
+// tired sentence in the last 10 min (say_tired_spoken in its metrics): no second one.
+export const TIRED_LINE = 'Sono stanco, torno alla mia postazione di ricarica.';
+export const tiredLineCommand = robotName => {
+    const r = `/${robotName}`;
+    return `${HANDSHAKE_CLEAR(r)}; ` +
+        `if ! rosnode list 2>/dev/null | grep -qx ${r}/text2speech; then echo tired_line=no_tts; ` +
+        `elif find ~/.ros/log/adriano_autonomy -name "*.jsonl" -mmin -10 2>/dev/null | xargs -r grep -l say_tired_spoken | grep -q .; then echo tired_line=autonomy_said_it; ` +
+        `else D=$(mktemp -d); ` +
+        `{ timeout 14 rostopic echo -n1 ${r}/finished_speaking 2>/dev/null | grep -q True && touch $D/end; } >/dev/null 2>&1 & ` +
+        `{ timeout 14 rostopic echo ${r}/is_speaking 2>/dev/null | grep -m1 -q True && timeout 10 rostopic echo ${r}/is_speaking 2>/dev/null | grep -m1 -q False && touch $D/end; } >/dev/null 2>&1 & ` +
+        `sleep 1; timeout 5 rostopic pub -1 ${r}/ego_speech std_msgs/String "it-it|NONE|${TIRED_LINE}" >/dev/null 2>&1; ` +
+        `{ timeout 5 rostopic pub -1 ${r}/ego_speech std_msgs/String "it-it|NONE|(EOS)" >/dev/null 2>&1 & } ; ` +
+        `sp_end=$((SECONDS+8)); while [ ! -e $D/end ] && [ $SECONDS -lt $sp_end ]; do sleep 0.25; done; ` +
+        `if [ -e $D/end ]; then echo tired_line=spoken; else echo tired_line=timeout; fi; rm -rf $D; fi`;
+};
+
+export async function sayTiredBeforeHome(robotName) {
+    const res = await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ( ${tiredLineCommand(robotName)} )`, null, true);
+    const m = String((res && res.output) || '').match(/tired_line=\S+/);
+    logStartupEvent(newStartupAttemptId(), 'battery.tired_line', { detail: m ? m[0] : 'no_output' });
 }
 
 // need_for_charge Home. One trigger only (docs/TOUR_STATUS.md): the running autonomy tour goes home on the same
@@ -132,6 +167,7 @@ export async function needChargeHome(ws, state, robotName) {
         return 'wait_tour';
     } else {
         logStartupEvent(newStartupAttemptId(), 'battery.home_webapp', { detail: `tour=${st ? st.state : 'none'}` });
+        await sayTiredBeforeHome(robotName);
         homeAndShow(ws, state, robotName);
         return 'webapp';
     }
@@ -372,7 +408,7 @@ const NAV_STOP = r => (AUTONOMY.ENABLED ? `timeout 5 rostopic pub -1 ${r}${AUTON
 export const navCommands = {
     stop: robotName => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${NAV_STOP(`/${robotName}`)}`,
     go: (robotName, target) => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${NAV_STOP(`/${robotName}`)}; ` +
-        `sleep 2; timeout 10 rostopic pub -1 /${robotName}/target_location std_msgs/String "data: ${target}"`,
+        `${HANDSHAKE_CLEAR(`/${robotName}`)}; sleep 2; timeout 10 rostopic pub -1 /${robotName}/target_location std_msgs/String "data: ${target}"`,
     // "Sono a <stop>": stop everything, set the AMCL pose to that stop (covariance as nav2points), clear the costmaps.
     // The robot does not move. Stamp 0: AMCL then uses the latest transform.
     relocalize: (robotName, name) => {
@@ -385,6 +421,7 @@ export const navCommands = {
     },
     // "Sblocca e riprova": stop, clear the costmaps (obstacles that are gone), then the last target again.
     unstuck: (robotName, target) => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${NAV_STOP(`/${robotName}`)}; ` +
+        `${HANDSHAKE_CLEAR(`/${robotName}`)}; ` +
         `timeout 10 rosservice call /${robotName}/move_base/clear_costmaps; sleep 2; ` +
         `timeout 10 rostopic pub -1 /${robotName}/target_location std_msgs/String "data: ${target}"`,
     // Four readings in parallel (each 3 s max, /grep-command allows 5 s), one prefixed line each:
@@ -900,6 +937,9 @@ export async function stopRobotMovement(ws, robotName){
 }
 
 export async function goHomeProcedures(ws, robotName, sendDock = true) {
+
+    // No drive with the arm out (HANDSHAKE_CLEAR). After sayTiredBeforeHome the status is final: no wait.
+    await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} )`, null, true);
 
     // Send Home
     await stopAutonomy(robotName, true);   // tour stop + engagement off; the node stays for the pose restore
