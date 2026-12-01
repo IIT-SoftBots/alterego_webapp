@@ -1,6 +1,6 @@
 // Settings and Status panels (Admin Menu). Touch screen only: big buttons, no typed input.
 import { batteryMonitor } from './batterymonitor.js';
-import { ROS_COMMANDS, STATE, NAVIGATION_TARGETS, NAVIGATION_POSES } from './constants.js';
+import { ROS_COMMANDS, STATE, NAVIGATION_TARGETS, NAVIGATION_POSES, GESTURE_MANAGER } from './constants.js';
 import { showSyncedPopup } from './api.js';
 import { loadSettings, saveSetting } from './settings.js';
 import { applyHeadMotion, stopBreath, startBreathNow, restartSpeech, navCommands, navigateTo, stopNavigation, retryNavigation, relocalizeAt, unstuckNavigation } from './workflow.js';
@@ -11,7 +11,7 @@ const NODE_GROUPS = [
     ['Core', ['/rosout']],
     ['Speech', ['/text2speech', '/speech2text']],
     ['Perception', ['/face_tracker', '/face_recognition']],
-    ['Body', ['/rosbag_play']],
+    ['Body', GESTURE_MANAGER.ENABLED ? ['/bag_gesture_manager_node', '/gesture_manager_node'] : ['/rosbag_play']],
     ['Navigation', ['/move_base', '/navigation']],
     ['Tour', ['/obstacle_manager', '/navigation_server', '/top_level_state_machine_node']]
 ];

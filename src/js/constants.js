@@ -95,6 +95,15 @@ export let LAUNCH_COMMANDS = {
 // trial copy, which must hold the 2026-11-30 autonomy.launch (it declares every argument in ARGS; roslaunch
 // refuses an undeclared one).
 // With ENABLED true the Settings "Start Tour" sends "start" to this tour; the old alterego_interaction tour never starts.
+// Gesture manager (2026-12-01): at Start, the base runs gesture_control handover.launch (breath + handshake + JSON
+// gestures such as the autonomy greeting wave WAVE_ELBOW_RIGHT_ONCE) INSTEAD of play_breath.launch (breath + handshake
+// only). Never both: two writers on the arms. Workspace built on the base from gesture_control branch
+// wave-accel-20261130 (e203c23). false = the production play_breath.launch as before (rollback).
+export const GESTURE_MANAGER = {
+    ENABLED: true,
+    WS: '~/adriano-trial-20261130/wave-accel-ws',
+    LAUNCH: '~/adriano-trial-20261130/handover.launch',
+};
 const AUTONOMY_SRC = '~/adriano-trial-20261123/autonomy/src';
 export const AUTONOMY = {
     ENABLED: true,   // owner 2026-12-01: run the 30/11 autonomy package
@@ -167,7 +176,9 @@ export function updateLaunchCommands() {
     LAUNCH_COMMANDS.NAVIGATION = "roslaunch alterego_navigation 'autonomous_nav new.launch'";   // John's map tempio_laser1 (2026-11-23)
     LAUNCH_COMMANDS.SAY_TIRED = 'roslaunch alterego_say_tired say_tired.launch';
     LAUNCH_COMMANDS.SAY_MOVE_OVER = 'roslaunch alterego_adjust_docking say_move_over.launch';
-    LAUNCH_COMMANDS.BREATH = 'roslaunch alterego_rosbags_play play_breath.launch';
+    LAUNCH_COMMANDS.BREATH = GESTURE_MANAGER.ENABLED
+        ? toLaunchLog('gesture_manager', `source ${GESTURE_MANAGER.WS}/devel/setup.bash && roslaunch ${GESTURE_MANAGER.LAUNCH}`)
+        : 'roslaunch alterego_rosbags_play play_breath.launch';
     // Tour (alterego_interaction on the vision PC): navigation server first, then the tour state machine.
     LAUNCH_COMMANDS.TOUR_NAVIGATION = toLaunchLog('tour_navigation', 'roslaunch alterego_interaction navigation.launch');
     LAUNCH_COMMANDS.TOUR_STATE_MACHINE = toLaunchLog('tour_state_machine', 'roslaunch alterego_interaction state_machine.launch');
@@ -177,7 +188,8 @@ export function updateLaunchCommands() {
     LAUNCH_COMMANDS.TARGET_LOC = 'Mostra1';
     LAUNCH_COMMANDS.DOCK_STATION = 'DockStation';    
     LAUNCH_COMMANDS.ADJUST_DOCKING = '/adjust_docking';
-    LAUNCH_COMMANDS.STOP_BREATH = '/rosbag_play';
+    // Both handover.launch nodes are required="true": killing one ends the launch; both are named for clarity.
+    LAUNCH_COMMANDS.STOP_BREATH = GESTURE_MANAGER.ENABLED ? '/bag_gesture_manager_node /robot_adriano/gesture_manager_node' : '/rosbag_play';
     
     // Stop Body Movement Nodes
     LAUNCH_COMMANDS.STOP_PILOT = {
