@@ -255,6 +255,7 @@ export async function startAutonomy(robotName, attemptId) {
 // pose on /initialpose (nav2points would otherwise assume the robot stands at Mostra1).
 export async function stopAutonomy(robotName, keepNode = false) {
     if (!AUTONOMY.ENABLED) return;
+    cancelTourStart();
     const r = `/${robotName}`;
     const kill = keepNode ? '' : `sleep 2; rosnode kill ${AUTONOMY.NODE} ${r}${AUTONOMY.DETECTOR}; pkill -INT -f "[r]oslaunch adriano_autonomy"; `;
     sendLocalCommand(`${AUTONOMY_SETUP()} && timeout 5 rostopic pub -1 ${r}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: stop"; ` +
@@ -262,10 +263,24 @@ export async function stopAutonomy(robotName, keepNode = false) {
     await new Promise(r => setTimeout(r, keepNode ? 2000 : 4000));
 }
 
-// Settings "Start Tour" with AUTONOMY.ENABLED: "start" to the autonomy node's tour, never the old tour.
-// "start" is refused while another move_base goal is active (the drive to Mostra1 after a start), so it is
-// re-sent until tour/status shows a running state, for up to about 100 s (below Node's 120 s request limit).
-async function startAutonomyTour(robotName, attemptId) {
+// Settings "Start Tour" and the autostart with AUTONOMY.ENABLED: "start" to the autonomy node's tour, never the old tour.
+// The tour refuses "start" while move_base runs a goal that is not its own (reason start_refused_another_goal_is_active,
+// tour.py nav_status): after a full Start that is the startup drive to Mostra1. Measured 2026-12-01: the drive lasted
+// more than the old 60 s retry window, so the autostart gave up. Now one "start" per round (one short command each):
+// while that refusal holds, wait up to TOUR_START_WAIT_MS; other refusals or no status: TOUR_START_TRIES rounds, as before.
+// The startup drive is never cancelled. The wait ends (no further "start") when keepWaiting() turns false or a tour stop
+// bumps tourStartEpoch (Pausa, Torna in base, Power Off, emergency, the Navigazione menu), or a newer start begins.
+// onWait runs once, when the wait begins. Returns true when the tour runs, false when it failed, null when cancelled.
+const TOUR_STARTED = ['NAVIGATING', 'DWELL', 'RETRY'];
+const TOUR_REFUSED_GOAL = 'start_refused_another_goal_is_active';
+const TOUR_START_WAIT_MS = 300000;
+const TOUR_START_TRIES = 18;
+const TOUR_START_POLL_MS = 5000;
+let tourStartEpoch = 0;
+const cancelTourStart = () => { tourStartEpoch++; };
+
+async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => true, onWait = () => {} } = {}) {
+    const epoch = ++tourStartEpoch;   // a newer start ends an older wait: one start loop at a time
     const r = `/${robotName}`;
     stopTour(robotName);   // the two tours must never run together
     const node = await waitForNodes([AUTONOMY.NODE], 180000);   // its launch waits up to 120 s for its inputs
@@ -273,14 +288,39 @@ async function startAutonomyTour(robotName, attemptId) {
     if (!node.ready) return false;
     const topic = `${r}${AUTONOMY.TOUR_TOPIC}`;
     logStartupEvent(attemptId, 'tour.phase', { stage: 'autonomy_tour_start', outcome: 'dispatched' });
-    const res = await sendLocalCommand(`${AUTONOMY_SETUP()} && for i in $(seq 20); do ${hasSubscriber(topic)} && break; sleep 1; done; ` +
-        `for i in $(seq 18); do timeout 5 rostopic pub -1 ${topic} std_msgs/String "data: start" >/dev/null 2>&1; sleep 1; ` +
-        `S=$(timeout 3 rostopic echo -n1 ${r}${AUTONOMY.TOUR_STATUS} 2>/dev/null); ` +
-        `echo "$S" | grep -qE "NAVIGATING|DWELL|RETRY" && { echo "$S"; exit 0; }; done; echo "$S"; exit 1`,
-        { attemptId, stage: 'autonomy_tour_start' }, true);
-    const ok = !!(res && res.success);
+    const deadline = Date.now() + TOUR_START_WAIT_MS;
+    let st = null, tries = 0, waitingSince = null;
+    for (let round = 0; ; round++) {
+        if (epoch !== tourStartEpoch || !keepWaiting()) {
+            logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_tour_start', outcome: 'cancelled',
+                detail: waitingSince ? `after ${Math.round((Date.now() - waitingSince) / 1000)} s of waiting` : '' });
+            return null;   // falsy: not started, but by the operator's choice (no failure popup)
+        }
+        const subscriber = round ? '' : `for i in $(seq 20); do ${hasSubscriber(topic)} && break; sleep 1; done; `;
+        const res = await sendLocalCommand(`${AUTONOMY_SETUP()} && ${subscriber}` +
+            `timeout 5 rostopic pub -1 ${topic} std_msgs/String "data: start" >/dev/null 2>&1; sleep 1; ` +
+            `timeout 3 rostopic echo -n1 ${r}${AUTONOMY.TOUR_STATUS} 2>/dev/null | grep "^data:"; true`,
+            { attemptId, stage: 'autonomy_tour_start' }, true);
+        st = parseTourStatus(String((res && res.output) || '').split('\n').filter(l => l.startsWith('data:')).pop());   // stdout may carry other lines
+        if (st && TOUR_STARTED.includes(st.state)) break;
+        if (st && st.reason === TOUR_REFUSED_GOAL && Date.now() < deadline) {
+            if (waitingSince === null) {
+                waitingSince = Date.now();
+                logStartupEvent(attemptId, 'tour.wait', { stage: 'autonomy_tour_start', outcome: 'waiting',
+                    detail: `another move_base goal is active (startup drive): up to ${TOUR_START_WAIT_MS / 1000} s` });
+                onWait();
+            }
+            await new Promise(res => setTimeout(res, TOUR_START_POLL_MS));
+            continue;
+        }
+        if (++tries >= TOUR_START_TRIES || (st && st.reason === TOUR_REFUSED_GOAL)) break;   // the second: wait timed out
+        await new Promise(res => setTimeout(res, 1000));
+    }
+    const ok = !!(st && TOUR_STARTED.includes(st.state));
+    if (waitingSince !== null) logStartupEvent(attemptId, 'tour.wait', { stage: 'autonomy_tour_start', outcome: ok ? 'ended' : 'timeout',
+        detail: `${Math.round((Date.now() - waitingSince) / 1000)} s` });
     logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_tour_start', outcome: ok ? 'passed' : 'failed',
-        detail: ((res && res.output) || '').slice(0, 200) });
+        detail: (st ? JSON.stringify(st) : 'no tour status').slice(0, 200) });
     return ok;
 }
 
@@ -295,7 +335,8 @@ export function tourAutostartSkip(enabled, setting, state, tourStatus) {
     return null;
 }
 
-// Never throws (it runs detached). A Pausa or Home during its retries is safe: the node cancels its goal on shutdown.
+// Never throws (it runs detached). It waits for the startup drive (startAutonomyTour); the wait ends on Pausa, Home,
+// Stop, a pipeline state other than WORK_MODE, or the switch turned off.
 async function autoStartTour(ws, state, robotName, attemptId) {
     try {
     const st = AUTONOMY.ENABLED ? await readTourStatus(robotName) : null;
@@ -305,10 +346,11 @@ async function autoStartTour(ws, state, robotName, attemptId) {
         return false;
     }
     logStartupEvent(attemptId, 'tour.autostart', { outcome: 'dispatched' });
-    const ok = await startAutonomyTour(robotName, attemptId);
+    const keepWaiting = () => !tourAutostartSkip(true, getSetting('tourAutostart'), state, null);
+    const ok = await startAutonomyTour(robotName, attemptId, { keepWaiting });
     if (ok) setStartMode(ws, state, 'tour');
-    logStartupEvent(attemptId, 'tour.autostart', { outcome: ok ? 'passed' : 'failed' });
-    return ok;
+    logStartupEvent(attemptId, 'tour.autostart', { outcome: ok ? 'passed' : ok === null ? 'cancelled' : 'failed' });
+    return !!ok;
     } catch (error) {
         logStartupEvent(attemptId, 'tour.autostart', { outcome: 'failed', detail: String(error && error.message).slice(0, 200) });
         return false;
@@ -361,6 +403,7 @@ export async function navigateTo(ws, state, robotName, target, attemptId = newSt
     if (!NAVIGATION_TARGETS.includes(target)) return false;   // also keeps the shell command to known words
     if (state.pipelineState != STATE.WORK_MODE || (state.startMode && state.startMode !== 'full' && state.startMode !== 'tour')) return false;
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }   // old tour nodes (harmless if absent)
+    cancelTourStart();   // these commands send the tour "stop" (NAV_STOP): no waiting "start" after them
     setNav(ws, state, { navTarget: target, navMode: 'going' });
     logStartupEvent(attemptId, 'nav.target', { outcome: 'dispatched', detail: target });
     return sendCommand(navCommands.go(robotName, target), { attemptId, stage: 'nav_target' });
@@ -369,6 +412,7 @@ export async function navigateTo(ws, state, robotName, target, attemptId = newSt
 // Pausa and Interrompi both cancel the goal (nav2points has no pause). Pausa keeps the target for Riprova.
 export async function stopNavigation(ws, state, robotName, mode, attemptId = newStartupAttemptId()) {
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
+    cancelTourStart();
     setNav(ws, state, { navMode: mode });
     logStartupEvent(attemptId, 'nav.stop', { outcome: 'dispatched', detail: mode });
     return sendCommand(navCommands.stop(robotName), { attemptId, stage: 'nav_stop' });
@@ -379,6 +423,7 @@ export async function relocalizeAt(ws, state, robotName, name, attemptId = newSt
     if (!NAVIGATION_POSES[name]) return false;
     if (state.pipelineState != STATE.WORK_MODE && state.pipelineState != STATE.PAUSED) return false;
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
+    cancelTourStart();
     setNav(ws, state, { navMode: 'interrupt' });
     logStartupEvent(attemptId, 'nav.relocalize', { outcome: 'dispatched', detail: name });
     return sendCommand(navCommands.relocalize(robotName, name), { attemptId, stage: 'nav_relocalize' });
@@ -390,6 +435,7 @@ export async function unstuckNavigation(ws, state, robotName, attemptId = newSta
     if (!NAVIGATION_TARGETS.includes(target)) return false;
     if (state.pipelineState != STATE.WORK_MODE || (state.startMode && state.startMode !== 'full' && state.startMode !== 'tour')) return false;
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
+    cancelTourStart();
     setNav(ws, state, { navMode: 'going' });
     logStartupEvent(attemptId, 'nav.unstuck', { outcome: 'dispatched', detail: target });
     return sendCommand(navCommands.unstuck(robotName, target), { attemptId, stage: 'nav_unstuck' });
@@ -590,9 +636,19 @@ export async function startTour(ws, state, robotName, attemptId = newStartupAtte
     try {
         if (AUTONOMY.ENABLED) {
             // New tour (autonomy node, started by the full start). The old tour never starts.
-            const ok = await startAutonomyTour(robotName, attemptId);
-            if (ok) setStartMode(ws, state, 'tour');
-            return ok;
+            // During the startup drive the start waits (up to 5 min): the button is released when the wait begins,
+            // so Pausa and Home stay usable; the result then comes later (startup log, a popup on failure).
+            return await new Promise(resolve => {
+                let released = false;
+                const onWait = () => { released = true; showLoading(false); resolve(true); };
+                startAutonomyTour(robotName, attemptId, { keepWaiting: () => state.pipelineState == STATE.WORK_MODE, onWait })
+                    .then(ok => {
+                        if (ok) setStartMode(ws, state, 'tour');
+                        if (released && ok === false && state.pipelineState == STATE.WORK_MODE) showSyncedPopup(ws, { title: 'Start Tour',
+                            text: 'The tour did not start. See Settings > Generale > Startup log.', icon: 'error' });
+                        resolve(!!ok);
+                    }, () => resolve(false));
+            });
         }
         const ok = await launchTourNodes(robotName, attemptId);
         if (ok) setStartMode(ws, state, 'tour');
@@ -960,6 +1016,7 @@ export async function robotPowerOffClick(ws, state, do_check = true, attemptId =
 // the autonomy tour's own return home (checkTourHome). The webapp never starts a go-home at the end of a tour:
 // with AUTONOMY.ENABLED the final return belongs to the autonomy tour program (owner, 2026-11-30).
 export async function robotHomeClick(ws, state, robotName, { sendDock = true } = {}) {
+    cancelTourStart();   // a waiting tour start sends no further "start"
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
@@ -1017,6 +1074,7 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
 }
 
 export async function pauseProcedures(ws, state, robotName) {
+    cancelTourStart();   // a waiting tour start sends no further "start"
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
@@ -1134,6 +1192,7 @@ export async function restartAuto(ws, state, robotName) {
 }
 
 export async function emergencyButtonPressed(ws, state, robotName) {
+    cancelTourStart();   // a waiting tour start sends no further "start"
     // Triggered when power_alert = true
 
     // Deactivate Robot

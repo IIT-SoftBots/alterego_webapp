@@ -13,7 +13,8 @@ function anyCommand(name, known = {}) {
 
 const EVENT_RE = /^([a-z]+\.)?[a-z_]{2,40}$/;  // server whitelist in src/webapp.js
 
-async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' } }) {
+async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' },
+    waitReply = () => 'data: "{\\"state\\": \\"NAVIGATING\\"}"' }) {
     const log = { launches: [], events: [], popups: [], order: [], commands: [], calls: [] };
     const cfg = { autoShutdownOnDock: true, headMotion: true, gestures: true, ...settings };
     let ids = 0;
@@ -26,7 +27,10 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
         './api.js': {
             sendCommand: async (cmd) => { log.commands.push(cmd); log.order.push(cmd); return true; },
             sendLocalCommand: (cmd, _s, wait) => { log.launches.push(cmd); log.order.push(cmd); onLaunch(cmd);
-                return wait ? Promise.resolve({ success: true, output: 'data: "{\\"state\\": \\"NAVIGATING\\"}"' }) : never; },
+                if (!wait) return never;
+                // Like the shell: the old retry loop exits 1 unless the tour runs; waitReply plays tour/status.
+                const output = waitReply(cmd);
+                return Promise.resolve({ success: /NAVIGATING|DWELL|RETRY/.test(output), output }); },
             getRobotName: async () => R, initializeIMU: async () => { log.calls.push('imu'); return true; },
             handleDockingMovement: async () => { log.calls.push('docking'); return true; },
             initializeSystem: async () => { log.calls.push('system'); return true; },
@@ -69,7 +73,7 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
         setTimeout: (fn) => setTimeout(fn, 0), setInterval: () => 0, clearInterval() {},
         fetch: async () => ({ ok: true, json: async () => ({ output: tourOut.value }) }), updateUI() {}
     });
-    return { wf, log };
+    return { wf, log, cfg };
 }
 
 async function testBothPresent() {
@@ -521,6 +525,81 @@ async function testTourAutostart() {
     assert.deepEqual(auto(w.log), [], 'autonomy off: not even logged');
 }
 
+// 2026-12-01 on the robot: the startup drive to Mostra1 was still active when the autostart sent "start"; the tour
+// refused (start_refused_another_goal_is_active) and the autostart gave up after 60 s. It must wait for the drive,
+// never cancel it, and stop waiting on Pausa, Home, Stop, a state other than WORK_MODE, or the switch off.
+async function testTourWaitsForStartupDrive() {
+    const ws = { send() {} };
+    const up = () => new Set([TTS, STT, '/rosout', `/${R}/move_base`, `/${R}/navigation`, '/adriano_autonomy']);
+    const START = /tour\/command std_msgs\/String "data: start"/;
+    const starts = log => log.launches.filter(c => START.test(c)).length;
+    const auto = log => log.events.filter(e => e.event === 'tour.autostart').map(e => e.outcome);
+    const ev = (log, name) => log.events.filter(e => e.event === name).map(e => e.outcome);
+    const refused = tourMsg({ state: 'IDLE', reason: 'start_refused_another_goal_is_active' });
+    const running = tourMsg({ state: 'NAVIGATING', station: 'Mostra2' });
+    // Other stdout lines before the status (setup scripts) must not hide it.
+    const drive = n => { let calls = 0; return cmd => 'setup noise\n' + (START.test(cmd) && ++calls > n ? running : refused); };
+    const settle = () => new Promise(r => setTimeout(r, 30));
+
+    // Start: refused for 30 rounds (longer than the old 18 retries), then the drive ends: the tour starts.
+    let w = await loadWorkflow({ present: up(), autonomy: true, waitReply: drive(30) });
+    let state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'a'), true);
+    await waitFor(() => auto(w.log).length === 2);
+    assert.deepEqual(auto(w.log), ['dispatched', 'passed'], 'autostart waits for the startup drive');
+    assert.equal(starts(w.log), 31);
+    assert.deepEqual(ev(w.log, 'tour.wait'), ['waiting', 'ended'], 'the wait is logged');
+    assert.equal(state.startMode, 'tour');
+    assert.ok(!has(w.log.launches.concat(w.log.commands), /move_base\/cancel|data: stop/), 'the startup drive is never cancelled');
+    assert.ok(w.log.launches.every(c => !c.includes("'")), 'no single quote in local commands');
+
+    // Pausa during the wait: no "start" after it.
+    w = await loadWorkflow({ present: up(), autonomy: true, waitReply: () => refused });
+    state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'b'), true);
+    await waitFor(() => ev(w.log, 'tour.wait').length === 1);
+    await w.wf.pauseProcedures(ws, state, R);
+    await waitFor(() => auto(w.log).length === 2);
+    let n = starts(w.log);
+    await settle();
+    assert.equal(starts(w.log), n, 'Pausa: no start after it');
+    assert.deepEqual(auto(w.log), ['dispatched', 'cancelled']);
+    assert.ok(w.log.events.some(e => e.event === 'tour.check' && e.outcome === 'cancelled'));
+
+    // Switch turned off during the wait.
+    w = await loadWorkflow({ present: up(), autonomy: true, waitReply: () => refused });
+    state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'c'), true);
+    await waitFor(() => ev(w.log, 'tour.wait').length === 1);
+    w.cfg.tourAutostart = false;
+    await waitFor(() => auto(w.log).length === 2);
+    assert.deepEqual(auto(w.log), ['dispatched', 'cancelled'], 'switch off ends the wait');
+    n = starts(w.log);
+    await settle();
+    assert.equal(starts(w.log), n);
+
+    // Settings "Start Tour" during the drive: returns at once (button free), the tour starts after the drive.
+    w = await loadWorkflow({ present: up(), autonomy: true, waitReply: drive(5) });
+    state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await w.wf.startTour(ws, state, R, 'd'), true, 'manual start: waits, does not fail');
+    await waitFor(() => state.startMode === 'tour');
+    assert.equal(state.startMode, 'tour');
+    assert.equal(starts(w.log), 6);
+
+    // Navigazione Stop during a manual wait: no "start" after it, no popup.
+    w = await loadWorkflow({ present: up(), autonomy: true, waitReply: () => refused });
+    state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await w.wf.startTour(ws, state, R, 'e'), true);
+    await w.wf.stopNavigation(ws, state, R, 'interrupt');
+    await settle();
+    n = starts(w.log);
+    await settle();
+    assert.equal(starts(w.log), n, 'Stop: no start after it');
+    assert.equal(state.startMode, 'full');
+    assert.ok(w.log.events.some(e => e.event === 'tour.check' && e.outcome === 'cancelled'));
+    assert.deepEqual(w.log.popups, [], 'operator stop: no failure popup');
+}
+
 // "Sono a" and "Sblocca e riprova".
 async function testRelocalize() {
     const ws = { send() {} };
@@ -559,6 +638,7 @@ process.exitCode = 1;
     await testNeedChargeHome();
     await testRelocalize();
     await testTourAutostart();
+    await testTourWaitsForStartupDrive();
     console.log('startup fixes tests passed');
     process.exitCode = 0;
 })().catch(error => { console.error(error); process.exitCode = 1; });
