@@ -451,6 +451,76 @@ async function testNeedChargeHome() {
     assert.equal(w.wf.isTourGoHome({ state: 'HOME', go_home: 'something_else' }), false, 'prefix only');
 }
 
+// Settings "Avvia il tour all'avvio" (tourAutostart): a full Start and a Riprendi send "start" once; switch off,
+// static/balance, a tour already running, or Start Tour's own full start send nothing extra.
+async function testTourAutostart() {
+    const ws = { send() {} };
+    const NAV = [`/${R}/move_base`, `/${R}/navigation`];
+    const up = () => new Set([TTS, STT, '/rosout', ...NAV, '/adriano_autonomy']);
+    const starts = log => log.launches.filter(c => /tour\/command std_msgs\/String "data: start"/.test(c)).length;
+    const auto = log => log.events.filter(e => e.event === 'tour.autostart').map(e => e.outcome + (e.detail ? ':' + e.detail : ''));
+
+    const skip = (s, st, en = true, sw = true) => w.wf.tourAutostartSkip(en, sw, s, st);
+    let w = await loadWorkflow({ present: up(), autonomy: true });
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, null), null);
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, { state: 'IDLE' }), null);
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, { state: 'STOPPED' }), null);
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, null, true, undefined), null, 'missing key: default ON');
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, null, false), 'autonomy_off');
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, null, true, false), 'switch_off');
+    assert.equal(skip({ pipelineState: 4, startMode: 'full' }, null), 'not_work_mode');
+    assert.equal(skip({ pipelineState: 3, startMode: 'balance' }, null), 'mode_balance');
+    assert.equal(skip({ pipelineState: 3, startMode: 'static' }, null), 'mode_static');
+    for (const st of ['NAVIGATING', 'PAUSED', 'RETRY', 'DWELL', 'GO_HOME']) {
+        assert.equal(skip({ pipelineState: 3, startMode: 'tour' }, { state: st }), `tour_${st}`, st);
+    }
+
+    // Start: one "start" after WORK_MODE, then Pausa / Riprendi: one more.
+    let state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'a'), true);
+    await waitFor(() => auto(w.log).length === 2);
+    assert.equal(starts(w.log), 1, 'Start: tour started once');
+    assert.equal(state.startMode, 'tour');
+    const order = w.log.order;
+    assert.ok(order.indexOf('startup.complete') < order.indexOf('tour.autostart'), 'after WORK_MODE');
+    assert.equal(state.pipelineState, 3);
+    assert.deepEqual(auto(w.log), ['dispatched', 'passed']);
+    await w.wf.pauseProcedures(ws, state, R);
+    state.pipelineState = 4;
+    assert.equal(await w.wf.restartFromPauseProcedures(ws, state, R), true);
+    await waitFor(() => starts(w.log) === 2);
+    assert.equal(starts(w.log), 2, 'Riprendi: tour started again');
+
+    // Start Tour from Settings (robot off): its own start only, no second "start".
+    w = await loadWorkflow({ present: up(), autonomy: true });
+    assert.equal(await w.wf.startTour(ws, { pipelineState: 0 }, R, 'b'), true);
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(starts(w.log), 1, 'Start Tour: one start');
+    assert.deepEqual(auto(w.log), []);
+
+    // Switch off; balance mode; tour already running; autonomy off.
+    w = await loadWorkflow({ present: up(), autonomy: true, settings: { tourAutostart: false } });
+    assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'c'), true);
+    await waitFor(() => auto(w.log).length > 0);
+    assert.equal(starts(w.log), 0);
+    assert.deepEqual(auto(w.log), ['skipped:switch_off']);
+    w = await loadWorkflow({ present: up(), autonomy: true });
+    assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'd', 'balance'), true);
+    await waitFor(() => auto(w.log).length > 0);
+    assert.deepEqual(auto(w.log), ['skipped:mode_balance']);
+    assert.equal(starts(w.log), 0, 'balance: no tour');
+    w = await loadWorkflow({ present: up(), autonomy: true, tourOut: { value: tourMsg({ state: 'DWELL' }) } });
+    assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'e'), true);
+    await waitFor(() => auto(w.log).length > 0);
+    assert.equal(starts(w.log), 0, 'tour already running: nothing');
+    assert.deepEqual(auto(w.log), ['skipped:tour_DWELL']);
+    w = await loadWorkflow({ present: up() });
+    assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'f'), true);
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(starts(w.log), 0);
+    assert.deepEqual(auto(w.log), [], 'autonomy off: not even logged');
+}
+
 // "Sono a" and "Sblocca e riprova".
 async function testRelocalize() {
     const ws = { send() {} };
@@ -488,6 +558,7 @@ process.exitCode = 1;
     await testTourHome();
     await testNeedChargeHome();
     await testRelocalize();
+    await testTourAutostart();
     console.log('startup fixes tests passed');
     process.exitCode = 0;
 })().catch(error => { console.error(error); process.exitCode = 1; });
