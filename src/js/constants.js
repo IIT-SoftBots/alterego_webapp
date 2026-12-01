@@ -97,7 +97,7 @@ export let LAUNCH_COMMANDS = {
 // With ENABLED true the Settings "Start Tour" sends "start" to this tour; the old alterego_interaction tour never starts.
 const AUTONOMY_SRC = '~/adriano-trial-20261123/autonomy/src';
 export const AUTONOMY = {
-    ENABLED: false,
+    ENABLED: true,   // owner 2026-12-01: run the 30/11 autonomy package
     WAVE: false,   // wave detector; needs frame_receiver.py on adriano-desktop TCP 8131 and the face_recognition frame patch
     // /usr/bin first: the nodes use "#!/usr/bin/env python3" and need the system Python with rospy, not a conda one.
     ENV: `export PATH=/usr/bin:$PATH ROS_PACKAGE_PATH=${AUTONOMY_SRC}:$ROS_PACKAGE_PATH PYTHONPATH=${AUTONOMY_SRC}/adriano_autonomy/src:$PYTHONPATH`,
@@ -159,7 +159,8 @@ export function updateLaunchCommands() {
         cmd + ' >> ~/.ros/log/webapp_launch/' + name + '_$(date +%F_%H%M%S).log 2>&1';
     LAUNCH_COMMANDS.FACE_TRACKING = toLaunchLog('face_tracking', 'roslaunch alterego_face_tracking face_tracking.launch');
     LAUNCH_COMMANDS.STT = 'roslaunch alterego_conversation speech2text.launch 2>/dev/null';
-    LAUNCH_COMMANDS.STT2 = toLaunchLog('stt', 'roslaunch alterego_conversation speech2text_multilang.launch');
+    // The autonomy node speaks only after the STT node's bridge answers (bridge_ready); the bridge is off without this variable.
+    LAUNCH_COMMANDS.STT2 = toLaunchLog('stt', (AUTONOMY.ENABLED ? 'ADRIANO_AUTONOMY_BRIDGE=1 ' : '') + 'roslaunch alterego_conversation speech2text_multilang.launch');
     LAUNCH_COMMANDS.TTS = toLaunchLog('tts', 'roslaunch alterego_text2speech text2speech_prefetch.launch');
     LAUNCH_COMMANDS.SET_VOLUME_FIX = '/home/alterego-vision/AlterEGO_Adriano/set_volume_at_startup.sh';
     LAUNCH_COMMANDS.KILL_SPEECH = './home/alterego-vision/kill_speech.sh; /home/alterego-vision/kill_speech.sh; rosnode kill /robot_adriano/speech2text /robot_adriano/text2speech';
