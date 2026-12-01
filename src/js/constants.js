@@ -105,6 +105,9 @@ export const GESTURE_MANAGER = {
     // = handover-20261123b/handover.launch, renamed: troubleshoot-routes.js reads a running handover.launch as a test.
     LAUNCH: '~/adriano-trial-20261130/gesture_manager.launch',
 };
+// 2026-12-01: speaker bearing from the 4 raw ReSpeaker channels (raw_doa.py beside the STT node). It only publishes
+// /robot_adriano/sound_direction/{utterance,wake}; nothing turns yet. false = the STT exactly as before (rollback).
+export const SOUND_DIRECTION = { ENABLED: false };
 const AUTONOMY_SRC = '~/adriano-trial-20261123/autonomy/src';
 export const AUTONOMY = {
     ENABLED: true,   // owner 2026-12-01: run the 30/11 autonomy package
@@ -170,7 +173,7 @@ export function updateLaunchCommands() {
     LAUNCH_COMMANDS.FACE_TRACKING = toLaunchLog('face_tracking', 'roslaunch alterego_face_tracking face_tracking.launch');
     LAUNCH_COMMANDS.STT = 'roslaunch alterego_conversation speech2text.launch 2>/dev/null';
     // The autonomy node speaks only after the STT node's bridge answers (bridge_ready); the bridge is off without this variable.
-    LAUNCH_COMMANDS.STT2 = toLaunchLog('stt', (AUTONOMY.ENABLED ? 'ADRIANO_AUTONOMY_BRIDGE=1 ' : '') + 'roslaunch alterego_conversation speech2text_multilang.launch');
+    LAUNCH_COMMANDS.STT2 = toLaunchLog('stt', (AUTONOMY.ENABLED ? 'ADRIANO_AUTONOMY_BRIDGE=1 ' : '') + (SOUND_DIRECTION.ENABLED ? 'ADRIANO_RAW_DOA=1 ' : '') + 'roslaunch alterego_conversation speech2text_multilang.launch');
     LAUNCH_COMMANDS.TTS = toLaunchLog('tts', 'roslaunch alterego_text2speech text2speech_prefetch.launch');
     LAUNCH_COMMANDS.SET_VOLUME_FIX = '/home/alterego-vision/AlterEGO_Adriano/set_volume_at_startup.sh';
     LAUNCH_COMMANDS.KILL_SPEECH = './home/alterego-vision/kill_speech.sh; /home/alterego-vision/kill_speech.sh; rosnode kill /robot_adriano/speech2text /robot_adriano/text2speech';
