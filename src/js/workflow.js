@@ -562,6 +562,17 @@ export async function activateRobotProcedures(ws, robotName, attemptId) {
 // Settings > Movimento "Head movements": the face tracker keeps detecting faces but stops moving
 // the head while auto_mode_status is false. Latched for 30 s, so a face tracker that starts within
 // that time still receives it (it starts with head motion on). Not awaited.
+// Settings > Comunicazione sound switches -> /<robot>/sounds/<name>. The speech node re-reads them every 2 s,
+// so a toggle works at once and the values set before a speech launch hold from its first beep.
+const SOUND_PARAMS = { vadBeep: 'vad_beep', wakeBeep: 'wake_beep', statusSounds: 'status' };
+export function soundParamsCmd(robotName) {
+    return Object.entries(SOUND_PARAMS).map(([key, name]) =>
+        `rosparam set /${robotName}/sounds/${name} ${getSetting(key) === false ? 'false' : 'true'}`).join('; ') + '; ';
+}
+export function applySounds(robotName) {
+    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && timeout 20 bash -c '${soundParamsCmd(robotName)}'`);
+}
+
 export function applyHeadMotion(robotName, enabled) {
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ` +
         `timeout 30 rostopic pub -l /${robotName}/face_tracking/auto_mode_status std_msgs/Bool "data: ${enabled}"`);
@@ -682,7 +693,7 @@ export async function ensureSpeechReady(robotName, attemptId) {
     if (!check.ready) {
         for (const s of SPEECH_SERVICES.filter(s => check.missing.includes(nodeOf(s)))) {
             logStartupEvent(attemptId, 'startup.service', { stage: s.stage, outcome: 'relaunched' });
-            sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS[s.launch]}`,
+            sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${s.launch === 'STT2' ? soundParamsCmd(robotName) : ''}${LAUNCH_COMMANDS[s.launch]}`,
                 { attemptId, stage: s.stage });
         }
         check = await waitForNodes(nodes, 30000);
@@ -793,7 +804,7 @@ export async function reStartAudio(ws, robotName) {
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.TTS}`);
     await new Promise(r => setTimeout(r, 5000));  // 2000 -> 5000 ms (2026-11-11: let roscore/IMU/TTS settle)
 
-    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.STT2}`);
+    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${soundParamsCmd(robotName)}${LAUNCH_COMMANDS.STT2}`);
     await new Promise(r => setTimeout(r, 5000));  // 2000 -> 5000 ms (2026-11-11: let roscore/IMU/TTS settle)
 
     return true;
@@ -806,7 +817,7 @@ export async function startAudio(ws, robotName, attemptId) {
     await new Promise(r => setTimeout(r, 5000));  // 2000 -> 5000 ms (2026-11-11: let roscore/IMU/TTS settle)
     
     if (attemptId) logStartupEvent(attemptId, 'startup.service', { stage: 'stt', outcome: 'dispatched' });
-    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.STT2}`,
+    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${soundParamsCmd(robotName)}${LAUNCH_COMMANDS.STT2}`,
         { attemptId, stage: 'stt' });
     await new Promise(r => setTimeout(r, 5000));  // 2000 -> 5000 ms (2026-11-11: let roscore/IMU/TTS settle)
 

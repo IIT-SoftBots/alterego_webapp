@@ -3,7 +3,7 @@ import { batteryMonitor } from './batterymonitor.js';
 import { ROS_COMMANDS, STATE, NAVIGATION_TARGETS, NAVIGATION_POSES, GESTURE_MANAGER } from './constants.js';
 import { showSyncedPopup } from './api.js';
 import { loadSettings, saveSetting } from './settings.js';
-import { applyHeadMotion, stopBreath, startBreathNow, restartSpeech, navCommands, navigateTo, stopNavigation, retryNavigation, relocalizeAt, unstuckNavigation } from './workflow.js';
+import { applySounds, applyHeadMotion, stopBreath, startBreathNow, restartSpeech, navCommands, navigateTo, stopNavigation, retryNavigation, relocalizeAt, unstuckNavigation } from './workflow.js';
 import { handleStartMode } from './handlerButtonClick/handleMainButtonClick.js';
 import { closeAdminMenu } from './utils.js';
 
@@ -40,6 +40,7 @@ async function toggleSetting(key) {
     if (key === 'headMotion' && robotIsUp() && !(settings.headMotion && state.startMode === 'static')) {
         applyHeadMotion(robotName, settings.headMotion);
     }
+    if (['vadBeep', 'wakeBeep', 'statusSounds'].includes(key) && robotIsUp()) applySounds(robotName);
     if (key === 'gestures' && state.pipelineState == STATE.WORK_MODE) {
         if (!settings.gestures) stopBreath(robotName);
         else if (state.startMode !== 'static') startBreathNow(robotName);

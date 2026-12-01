@@ -1,6 +1,6 @@
 // Robot settings from the touch-screen Settings page, stored by the server (/api/settings).
 // The workflow reloads them at each start, resume and docking, so every screen acts on the latest values.
-let current = { autoShutdownOnDock: false, headMotion: true, gestures: true, tourAutostart: true };
+let current = { autoShutdownOnDock: false, headMotion: true, gestures: true, tourAutostart: true, vadBeep: true, wakeBeep: true, statusSounds: true };
 
 export async function loadSettings() {
     try {

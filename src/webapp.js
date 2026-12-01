@@ -42,7 +42,7 @@ function logStartupEntry(entry) {
 app.get('/api/startup-log/recent', (_req, res) => res.json(recentStartup.slice(-20).reverse()));
 
 // Robot settings shown on the touch screen. Only these keys, only booleans; stored next to state.json.
-const SETTINGS_DEFAULTS = { autoShutdownOnDock: false, headMotion: true, gestures: true, tourAutostart: true };
+const SETTINGS_DEFAULTS = { autoShutdownOnDock: false, headMotion: true, gestures: true, tourAutostart: true, vadBeep: true, wakeBeep: true, statusSounds: true };
 const settingsFile = path.join(__dirname, 'js', 'settings.json');
 function readSettings() {
     try {
