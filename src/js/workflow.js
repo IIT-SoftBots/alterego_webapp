@@ -1175,7 +1175,9 @@ const PAUSE_GONE_MS = 20000;
 const PAUSE_RETRY_MS = 10000;
 const RESUME_AUTONOMY_MS = 60000;
 // pgrep -f regex on the vision PC; one bracketed letter each (see waitForNodesGone).
-const PAUSE_PROCS = '[s]peech2text|[t]ext2speech|[a]utonomy_node|[s]ocial_gesture_detector|[r]oslaunch adriano_autonomy';
+// Only node programs (*.py) count: the webapp's own "rostopic echo /<robot>/speech2text" listener matched the old pattern
+// and made Pausa fail (owner 2026-12-01 15:23, "Pausa non completata").
+const PAUSE_PROCS = '[s]peech2text[^ ]*[.]py|[t]ext2speech[^ ]*[.]py|[a]utonomy_node|[s]ocial_gesture_detector|[r]oslaunch adriano_autonomy';
 const pauseNodes = robotName => [`/${robotName}/speech2text`, `/${robotName}/text2speech`,
     ...(AUTONOMY.ENABLED ? [AUTONOMY.NODE, `/${robotName}${AUTONOMY.DETECTOR}`] : [])];
 

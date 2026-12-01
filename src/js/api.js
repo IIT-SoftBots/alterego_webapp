@@ -195,6 +195,7 @@ export async function waitForNodes(nodeNames, timeoutMs = 15000) {
  */
 export async function waitForNodesGone(nodeNames, procPattern, timeoutMs = 20000) {
     const deadline = Date.now() + timeoutMs;
+    let cleaned = false;
     for (;;) {
         let alive = [...nodeNames];
         const controller = new AbortController();
@@ -219,6 +220,18 @@ export async function waitForNodesGone(nodeNames, procPattern, timeoutMs = 20000
         if (!procs || typeof procs.output !== 'string') alive.push('process check failed');
         else alive.push(...procs.output.split('\n').map(l => l.trim()).filter(Boolean).map(l => `pid ${l.slice(0, 80)}`));
         if (!alive.length) return { gone: true, alive };
+        // A node killed with -9 (kill_speech.sh) stays registered on the master although its process is gone
+        // (2026-12-01 15:23: /robot_adriano/text2speech, ping timed out). With no matching process left, purge the
+        // unreachable registrations once; rosnode cleanup removes only nodes that do not answer.
+        if (!cleaned && alive.every(name => nodeNames.includes(name))) {
+            cleaned = true;
+            await fetch('/grep-command', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ command: `${ROS_COMMANDS.SETUP} && echo y | timeout 30 rosnode cleanup; true` })
+            }).catch(() => {});
+            continue;
+        }
         if (Date.now() >= deadline) return { gone: false, alive };
         await new Promise(resolve => setTimeout(resolve, 1000));
     }
