@@ -37,8 +37,8 @@ async function poweroffNUCs(ws, attemptId) {
 }
 
 // Home with the screen updated (battery return, tour return). sendDock false: the tour already sent DockStation.
-function homeAndShow(ws, state, robotName, sendDock = true) {
-    robotHomeClick(ws, state, robotName, { sendDock });
+function homeAndShow(ws, state, robotName, sendDock = true, battery = false) {
+    robotHomeClick(ws, state, robotName, { sendDock, battery });
     state.isRunning = false;
     ws.send(JSON.stringify({ type: 'stateUpdate', data: { isRunning: false } }));
     updateUI(state);
@@ -90,13 +90,16 @@ export async function checkTourHome(ws, state, robotName, now = Date.now()) {
         const st = await readTourStatus(robotName);
         // Only a change to HOME: a latched HOME from before this start (or one already handled) must not dock again.
         // While a battery return is left to the tour, a HOME at the first read counts too.
-        if (st && isTourGoHome(st) && !tourHomeDone && (waiting || (before && before.state !== 'HOME'))) {
+        // 2026-12-01 15:35 (measured): after Riprendi the first read already said HOME tour_go_home_battery and the
+        // webapp never docked. A battery HOME always docks (in WORK_MODE, once per start).
+        const battery_home = st && st.go_home === 'tour_go_home_battery';
+        if (st && isTourGoHome(st) && !tourHomeDone && (waiting || battery_home || (before && before.state !== 'HOME'))) {
             tourHomeDone = true;
             const battery = waiting || st.go_home === 'tour_go_home_battery';
             tourHomeDeadline = null;
             batteryMonitor.setShouldAutoRestart(battery);
             logStartupEvent(newStartupAttemptId(), 'tour.home', { detail: `reason=${st.go_home} auto_restart=${battery}` });
-            homeAndShow(ws, state, robotName, false);
+            homeAndShow(ws, state, robotName, false, battery);
             return true;
         }
         if (waiting && now >= tourHomeDeadline) {
@@ -151,24 +154,38 @@ export async function sayTiredBeforeHome(robotName) {
 // condition, 0-2 s apart. Then no DockStation, no "stop" to the tour, no autonomy kill here (a stop in GO_HOME
 // cancels the tour's go-home); checkTourHome docks on its HOME, or runs our own Home after TOUR_HOME_TIMEOUT_MS.
 // Tour not running (IDLE, STOPPED, no status) or AUTONOMY off: our own Home, as before. Returns the path taken.
+// Owner 2026-12-01 15:40: on the battery go-home the robot does not stop to speak, keeps asking to pass, looks straight
+// ahead (face only while it speaks). The autonomy node does that in its "homing" mode (tour command "go_home"); so
+// with a fresh tour status (the node runs) the webapp sends "go_home", stops the STT node, and keeps the autonomy and
+// head nodes until the dock drive ends (goHomeProcedures battery). No fresh status: the old path (tired line first).
+export const homingCommand = robotName => `${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} ); ` +
+    `timeout 5 rostopic pub -1 /${robotName}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: go_home" >/dev/null 2>&1; ` +
+    `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT} >/dev/null 2>&1; true`;
+
 export async function needChargeHome(ws, state, robotName) {
-    const st = AUTONOMY.ENABLED ? ((await readTourStatus(robotName)) || lastTourStatus) : null;
+    const fresh = AUTONOMY.ENABLED ? await readTourStatus(robotName) : null;
+    const st = fresh || (AUTONOMY.ENABLED ? lastTourStatus : null);
+    if (fresh && !tourHomeDone) {
+        cancelTourStart();   // the autostart never sends "start" during a battery go-home
+        await sendLocalCommand(homingCommand(robotName), null, true);
+        logStartupEvent(newStartupAttemptId(), 'battery.homing', { detail: `tour=${fresh.state}` });
+    }
     if (isTourGoHome(st) && tourHomeDone) {
         logStartupEvent(newStartupAttemptId(), 'battery.home_skipped', { detail: 'tour return already docking' });
         return 'skipped';
     } else if (isTourGoHome(st)) {
         tourHomeDone = true;
         logStartupEvent(newStartupAttemptId(), 'tour.home', { detail: `reason=${st.go_home} auto_restart=true path=need_for_charge` });
-        homeAndShow(ws, state, robotName, false);
+        homeAndShow(ws, state, robotName, false, true);
         return 'tour_home';
     } else if (st && TOUR_DRIVING.includes(st.state)) {
         tourHomeDeadline = Date.now() + TOUR_HOME_TIMEOUT_MS;
         logStartupEvent(newStartupAttemptId(), 'battery.home_by_tour', { detail: `tour=${st.state} wait_s=${TOUR_HOME_TIMEOUT_MS / 1000}` });
         return 'wait_tour';
     } else {
-        logStartupEvent(newStartupAttemptId(), 'battery.home_webapp', { detail: `tour=${st ? st.state : 'none'}` });
-        await sayTiredBeforeHome(robotName);
-        homeAndShow(ws, state, robotName);
+        logStartupEvent(newStartupAttemptId(), 'battery.home_webapp', { detail: `tour=${st ? st.state : 'none'} homing=${!!fresh}` });
+        if (!fresh) await sayTiredBeforeHome(robotName);   // homing: the autonomy node says it while the base drives
+        homeAndShow(ws, state, robotName, true, !!fresh);
         return 'webapp';
     }
 }
@@ -343,6 +360,10 @@ async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => tru
             { attemptId, stage: 'autonomy_tour_start' }, true);
         st = parseTourStatus(String((res && res.output) || '').split('\n').filter(l => l.startsWith('data:')).pop());   // stdout may carry other lines
         if (st && TOUR_STARTED.includes(st.state)) break;
+        if (st && (st.go_home || st.reason === 'start_refused_going_home')) {   // battery go-home: never "start" again
+            logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_tour_start', outcome: 'cancelled', detail: 'battery go-home' });
+            return null;
+        }
         if (st && st.reason === TOUR_REFUSED_GOAL && Date.now() < deadline) {
             if (waitingSince === null) {
                 waitingSince = Date.now();
@@ -366,12 +387,14 @@ async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => tru
 
 // Settings "Avvia il tour all'avvio" (tourAutostart, default ON): after a full Start or a Riprendi reaches WORK_MODE,
 // the same path as Settings "Start Tour". Pure decision: null = start the tour, else the reason to skip.
-export function tourAutostartSkip(enabled, setting, state, tourStatus) {
+export function tourAutostartSkip(enabled, setting, state, tourStatus, needCharge = false) {
     if (!enabled) return 'autonomy_off';
     if (setting === false) return 'switch_off';
     if (state.pipelineState != STATE.WORK_MODE) return 'not_work_mode';
     if (state.startMode && state.startMode !== 'full' && state.startMode !== 'tour') return `mode_${state.startMode}`;
     if (tourStatus && TOUR_DRIVING.includes(tourStatus.state)) return `tour_${tourStatus.state}`;
+    if (tourStatus && tourStatus.go_home) return 'tour_going_home';   // HOME after a battery return (2026-12-01)
+    if (needCharge) return 'need_charge';
     return null;
 }
 
@@ -380,13 +403,13 @@ export function tourAutostartSkip(enabled, setting, state, tourStatus) {
 async function autoStartTour(ws, state, robotName, attemptId) {
     try {
     const st = AUTONOMY.ENABLED ? await readTourStatus(robotName) : null;
-    const skip = tourAutostartSkip(AUTONOMY.ENABLED, getSetting('tourAutostart'), state, st);
+    const skip = tourAutostartSkip(AUTONOMY.ENABLED, getSetting('tourAutostart'), state, st, batteryMonitor.getNeedCharge());
     if (skip) {
         if (AUTONOMY.ENABLED) logStartupEvent(attemptId, 'tour.autostart', { outcome: 'skipped', detail: skip });
         return false;
     }
     logStartupEvent(attemptId, 'tour.autostart', { outcome: 'dispatched' });
-    const keepWaiting = () => !tourAutostartSkip(true, getSetting('tourAutostart'), state, null);
+    const keepWaiting = () => !tourAutostartSkip(true, getSetting('tourAutostart'), state, null, batteryMonitor.getNeedCharge());
     const ok = await startAutonomyTour(robotName, attemptId, { keepWaiting });
     if (ok) setStartMode(ws, state, 'tour');
     logStartupEvent(attemptId, 'tour.autostart', { outcome: ok ? 'passed' : ok === null ? 'cancelled' : 'failed' });
@@ -936,10 +959,11 @@ export async function stopRobotMovement(ws, robotName){
     return true;
 }
 
-export async function goHomeProcedures(ws, robotName, sendDock = true) {
+export async function goHomeProcedures(ws, robotName, sendDock = true, battery = false) {
 
     // No drive with the arm out (HANDSHAKE_CLEAR). After sayTiredBeforeHome the status is final: no wait.
     await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} )`, null, true);
+    if (battery && AUTONOMY.ENABLED) return batteryHomeDrive(robotName, sendDock);
 
     // Send Home
     await stopAutonomy(robotName, true);   // tour stop + engagement off; the node stays for the pose restore
@@ -981,6 +1005,25 @@ export async function goHomeProcedures(ws, robotName, sendDock = true) {
     var fwdDistance = 0.0;      // Override previous valutation
     
     return fwdDistance;
+}
+
+// Battery go-home with the autonomy node in "homing" (needChargeHome): the base leaves at once. The autonomy node
+// (asks to pass, head straight / face while speaking) and the head stack stay until the dock drive ends; STT is off
+// (homingCommand, repeated here for the tour-HOME path). Then the same stops as the Home button, before the docking.
+// The manual Home button keeps the old order (owner's rules name the battery go-home only).
+async function batteryHomeDrive(robotName, sendDock) {
+    const local = `${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && `;
+    sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT}`);
+    if (sendDock) sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`);
+    logStartupEvent(newStartupAttemptId(), 'battery.homing_drive', { detail: `send_dock=${sendDock}` });
+    while (!(await targetReachedCheck(robotName))) await new Promise(r => setTimeout(r, 2000));
+    await stopAutonomy(robotName);   // "stop" ends homing, then the node and the detector
+    const headStopped = stopHead(robotName);
+    sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION} /${robotName}${LAUNCH_COMMANDS.STOP_FACE_TRACKING}`);
+    await headStopped;
+    sendLocalCommand(local + LAUNCH_COMMANDS.SAY_MOVE_OVER);
+    await new Promise(r => setTimeout(r, 1000));
+    return 0.0;
 }
 
 // --------------------- STATE CHANGE --------------------------------- //
@@ -1098,14 +1141,14 @@ export async function robotPowerOffClick(ws, state, do_check = true, attemptId =
 // Home: the operator's button ("Torna in base"), the low-battery return, and (sendDock false) the docking after
 // the autonomy tour's own return home (checkTourHome). The webapp never starts a go-home at the end of a tour:
 // with AUTONOMY.ENABLED the final return belongs to the autonomy tour program (owner, 2026-11-30).
-export async function robotHomeClick(ws, state, robotName, { sendDock = true } = {}) {
+export async function robotHomeClick(ws, state, robotName, { sendDock = true, battery = false } = {}) {
     cancelTourStart();   // a waiting tour start sends no further "start"
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
 
     // Send Home
-    const fwdDistance = await goHomeProcedures(ws, robotName, sendDock);
+    const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery);
 
     // Dock to charging station
     const dockProc= await dockingProcedures(ws, state, fwdDistance, robotName);

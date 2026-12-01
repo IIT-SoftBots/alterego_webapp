@@ -510,11 +510,11 @@ async function waitFor(pred) { for (let i = 0; i < 100 && !pred(); i++) await ne
 
 async function testTourHome() {
     const ws = { send() {} };
-    const tourOut = { value: tourMsg(TOUR_HOME) };
+    const tourOut = { value: tourMsg({ state: 'HOME', go_home: 'tour_go_home_other' }) };
     const w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut });
     const state = { pipelineState: 3, startMode: 'full' };
     let t = 0;
-    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'latched HOME at the first read: no dock');
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'latched non-battery HOME at the first read: no dock');
     tourOut.value = tourMsg({ state: 'NAVIGATING', station: 'Mostra2', go_home: null });
     assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false);
     tourOut.value = tourMsg({ state: 'HOME', reason: 'dock_requested', go_home: null });
@@ -532,6 +532,37 @@ async function testTourHome() {
     await w.wf.checkTourHome(ws, state, R, t += 5000);
     tourOut.value = tourMsg(TOUR_HOME);
     assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'one dock per start');
+}
+
+// Live bug 2026-12-01 15:35 (measured): after Riprendi the tour went home for battery, the first status the webapp read
+// was already HOME tour_go_home_battery, and the webapp stayed in WORK_MODE (no docking). A battery HOME always docks,
+// with the homing order: autonomy and head stay until the drive ends, then they stop, then the docking.
+async function testTourBatteryHomeFirstRead() {
+    const ws = { send() {} };
+    const w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut: { value: tourMsg(TOUR_HOME) } });
+    assert.equal(await w.wf.checkTourHome(ws, { pipelineState: 3, startMode: 'full' }, R, 5000), true, 'battery HOME at the first read: dock');
+    await waitFor(() => w.log.calls.includes('docking'));
+    assert.ok(w.log.calls.includes('docking'), 'docking_backward runs');
+    assert.ok(w.log.events.some(e => e.event === 'battery.homing_drive'), 'homing order');
+    assert.ok(!has(w.log.commands, /target_location.*DOCK_STATION/), 'no second DockStation');
+}
+
+// Owner 2026-12-01 15:40: battery go-home with the autonomy node running: "go_home" to the tour (homing), STT off,
+// DockStation at once (no tired line first: the node says it while driving), autonomy and head stopped only after
+// the drive ended.
+async function testNeedChargeHoming() {
+    const ws = { send() {} };
+    const w = await loadWorkflow({ present: new Set([TTS, STT]), autonomy: true, tourOut: { value: tourMsg({ state: 'IDLE', go_home: null }) } });
+    assert.equal(await w.wf.needChargeHome(ws, { pipelineState: 3, startMode: 'full' }, R), 'webapp');
+    await waitFor(() => w.log.calls.includes('docking'));
+    const all = w.log.order.map(c => typeof c === 'string' ? c : '');
+    const goHome = all.findIndex(c => /tour\/command std_msgs\/String "data: go_home"/.test(c));
+    const dock = all.findIndex(c => /target_location.*DOCK_STATION/.test(c));
+    const kill = all.findIndex(c => /rosnode kill \/adriano_autonomy|rosnode kill .*ADRIANO|tour\/command std_msgs\/String "data: stop"/.test(c));
+    assert.ok(goHome >= 0 && dock > goHome, `go_home before DockStation (${goHome}, ${dock})`);
+    assert.ok(kill > dock, `autonomy stopped only after the drive (${kill} > ${dock})`);
+    assert.ok(!all.some(c => c.includes(w.wf.TIRED_LINE)), 'no webapp tired line: the autonomy node says it');
+    assert.ok(all.slice(0, dock).some(c => /rosnode kill \/robot_adriano\/speech2text|STOP_STT/.test(c)), 'STT off before the drive');
 }
 
 // need_for_charge with the autonomy tour: one trigger only.
@@ -640,6 +671,9 @@ async function testTourAutostart() {
     for (const st of ['NAVIGATING', 'PAUSED', 'RETRY', 'DWELL', 'GO_HOME']) {
         assert.equal(skip({ pipelineState: 3, startMode: 'tour' }, { state: st }), `tour_${st}`, st);
     }
+    // 2026-12-01 15:35: never "start" against a battery go-home
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, { state: 'HOME', go_home: 'tour_go_home_battery' }), 'tour_going_home');
+    assert.equal(w.wf.tourAutostartSkip(true, true, { pipelineState: 3, startMode: 'full' }, null, true), 'need_charge');
 
     // Start: one "start" after WORK_MODE, then Pausa / Riprendi: one more.
     let state = { pipelineState: 0 };
@@ -801,6 +835,8 @@ process.exitCode = 1;
     await testNavigation();
     await testTourHome();
     await testNeedChargeHome();
+    await testTourBatteryHomeFirstRead();
+    await testNeedChargeHoming();
     await testBatteryTiredLine();
     await testRelocalize();
     await testTourAutostart();
