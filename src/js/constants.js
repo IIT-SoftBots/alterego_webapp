@@ -108,6 +108,16 @@ export const GESTURE_MANAGER = {
 // 2026-12-01: speaker bearing from the 4 raw ReSpeaker channels (raw_doa.py beside the STT node). It only publishes
 // /robot_adriano/sound_direction/{utterance,wake}; nothing turns yet. false = the STT exactly as before (rollback).
 export const SOUND_DIRECTION = { ENABLED: false };
+// 2026-12-01, owner: "Spontaneous head motions ... do them". Settings > Movimento "Movimenti spontanei della testa"
+// (headIdle, default ON, with headMotion ON, not in the static mode): Start and Riprendi run the 23/11 head controller
+// INSTEAD of face_tracking.launch: face_recognition.launch, the arbiter + lease stub on the base (the only writer of
+// head/head_pos), head_attention (follows the closest face) + head_motion.py --serve on the vision, and the idle looks /
+// sorry (autonomy node in the full mode, else head_behaviour_node.py). SCRIPT is on both NUCs (adriano_autonomy
+// deployment/field-20261117/tools/head_stack.sh). Pausa / Home: "stop" (head to the centre, every node off).
+export const HEAD_STACK = {
+    SCRIPT: '~/adriano-trial-20261118/head_stack.sh',
+    NODES: ['/head_command_arbiter', '/head_attention'],   // under /<robot>
+};
 const AUTONOMY_SRC = '~/adriano-trial-20261123/autonomy/src';
 export const AUTONOMY = {
     ENABLED: true,   // owner 2026-12-01: run the 30/11 autonomy package
@@ -117,14 +127,14 @@ export const AUTONOMY = {
     // output="screen" nodes: their output goes to a file, not to the webapp's 32 MiB exec buffer (full = child killed).
     LOG: '~/.ros/log/webapp_launch',
     // The values of launch/onsite_20261130.launch (RAG proxy 3337, context intents, lidar visitor range), except:
-    // enable_base_follow false (it drives cmd_vel; owner: keep off), head sorry / idle looks false (they need
-    // head_motion.py --serve, which the webapp does not start). enable_social_events is added from WAVE.
+    // enable_base_follow false (it drives cmd_vel; owner: keep off). enable_social_events is added from WAVE;
+    // enable_head_sorry / enable_head_idle_looks from the head controller (HEAD_STACK), see startAutonomy.
     ARGS: 'proactivity_url:=http://10.70.114.3:3337/proxy/proactivity enable_engagement:=true ' +
           'proactivity_response_field:=answer proactivity_language_uppercase:=true ' +
           'proactivity_context_intent:=true enable_visitor_range:=true handshake_distance_m:=1.5 ' +
           'enable_tour:=true engage_idle_s:=1.0 tour_engage_while_moving:=true tour_ask_way:=true ' +
           'tour_ask_way_scan:=true proactivity_languages:=it,en,es regreet:=true reply_window_s:=15.0 ' +
-          'cooldown_s:=15.0 enable_base_follow:=false enable_head_sorry:=false enable_head_idle_looks:=false ' +
+          'cooldown_s:=15.0 enable_base_follow:=false ' +
           'social_camera_frame:=zed_left_672x376 tour_go_home:=true enable_say_tired:=true ' +
           'say_tired_url:=http://10.70.114.3:3337/proxy/text',
     FRAME_HOST: '10.70.114.3',
@@ -171,6 +181,8 @@ export function updateLaunchCommands() {
         '(find ~/.ros/log/webapp_launch -name "*.log" -mtime +14 -delete || true) && ' +
         cmd + ' >> ~/.ros/log/webapp_launch/' + name + '_$(date +%F_%H%M%S).log 2>&1';
     LAUNCH_COMMANDS.FACE_TRACKING = toLaunchLog('face_tracking', 'roslaunch alterego_face_tracking face_tracking.launch');
+    // face_recognition alone (= the second node of face_tracking.launch), for the head controller (HEAD_STACK)
+    LAUNCH_COMMANDS.FACE_RECOGNITION_LOG = toLaunchLog('face_recognition', 'roslaunch alterego_face_recognition face_recognition.launch');
     LAUNCH_COMMANDS.STT = 'roslaunch alterego_conversation speech2text.launch 2>/dev/null';
     // The autonomy node speaks only after the STT node's bridge answers (bridge_ready); the bridge is off without this variable.
     LAUNCH_COMMANDS.STT2 = toLaunchLog('stt', (AUTONOMY.ENABLED ? 'ADRIANO_AUTONOMY_BRIDGE=1 ' : '') + (SOUND_DIRECTION.ENABLED ? 'ADRIANO_RAW_DOA=1 ' : '') + 'roslaunch alterego_conversation speech2text_multilang.launch');

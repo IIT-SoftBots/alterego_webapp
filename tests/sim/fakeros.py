@@ -29,6 +29,7 @@ NODES = {
     'pilot.launch': ['r_ctrl', 'l_ctrl', 'inbound', 'socket'],
     'face_expressions.launch': ['face_expressions'],
     'face_tracking.launch': ['face_tracker', 'face_recognition'],
+    'face_recognition.launch': ['face_recognition'],
     'text2speech_prefetch.launch': ['text2speech'],
     'speech2text_multilang.launch': ['speech2text'],
     'play_breath.launch': ['rosbag_play'],
@@ -210,6 +211,33 @@ def rostopic(args):
             print('data: 0')
 
 
+# ~/adriano-trial-20261118/head_stack.sh (adriano_autonomy): its nodes start detached (setsid nohup) and it returns.
+HEAD_NODES = {'base-start': [NS + '/head_command_arbiter', NS + '/head_lease_stub'],
+              'vision-start': [NS + '/head_attention', '/head_gesture_server']}
+
+
+def head_stack(args):
+    event('head_stack', *args)
+    if not master_up():
+        sys.exit(1)
+    if args[:1] == ['stop']:
+        time.sleep(3)  # centre goal + disarm
+        for launch in launches():
+            if launch['key'].startswith('head_stack'):
+                open(path('kill', launch['id']), 'w').close()
+        return
+    nodes = HEAD_NODES[args[0]] + (['/head_behaviour'] if args[1:] == ['behaviour'] else [])
+    lid = register('head_stack ' + args[0], nodes)
+    if os.fork():
+        return
+    os.setsid()
+    devnull = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(devnull, fd)
+    run_until_stopped(lid, True, None, 0)
+    os._exit(0)
+
+
 def killall(args):
     event('killall', ' '.join(args))
     if 'rosmaster' in args and master_up():
@@ -228,7 +256,7 @@ def main():
         os.makedirs(path(d), exist_ok=True)
     name = os.path.basename(sys.argv[0])
     handler = {'roslaunch': roslaunch, 'roscore': roscore, 'rosnode': rosnode, 'rostopic': rostopic,
-               'killall': killall, 'sudo': sudo, 'rosrun': lambda a: event('rosrun', ' '.join(a))}.get(name)
+               'killall': killall, 'sudo': sudo, 'head_stack': head_stack, 'rosrun': lambda a: event('rosrun', ' '.join(a))}.get(name)
     if handler is None:
         sys.exit('fakeros: unknown command %s' % name)
     handler(sys.argv[1:])

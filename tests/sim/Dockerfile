@@ -8,12 +8,13 @@ RUN apk add --no-cache python3 bash openssh-server openssh-client procps coreuti
  && ssh-keygen -A
 COPY fakeros.py /opt/fakeros.py
 RUN chmod 755 /opt/fakeros.py && mkdir -p /fakeros-bin /opt/ros/noetic \
- && for c in roslaunch rosnode rostopic rosrun roscore killall; do ln -s /opt/fakeros.py /fakeros-bin/$c; done \
+ && for c in roslaunch rosnode rostopic rosrun roscore killall head_stack; do ln -s /opt/fakeros.py /fakeros-bin/$c; done \
+ && printf '#!/bin/bash\nexec /fakeros-bin/head_stack "$@"\n' > /opt/head_stack.sh && chmod 755 /opt/head_stack.sh \
  && ln -s /opt/fakeros.py /usr/local/bin/sudo \
  && printf '#!/bin/sh\necho "${FAKE_IP:-10.88.0.111}"\n' > /usr/local/bin/hostname && chmod 755 /usr/local/bin/hostname \
  && echo 'export PATH=/fakeros-bin:$PATH' > /opt/ros/noetic/setup.bash
 # base PC user
-RUN su alterego-base -c 'mkdir -p ~/catkin_ws/devel ~/catkin_ws/src/AlterEGO_Adriano/alterego_robot/config \
+RUN su alterego-base -c 'mkdir -p ~/adriano-trial-20261118 && ln -s /opt/head_stack.sh ~/adriano-trial-20261118/head_stack.sh && mkdir -p ~/catkin_ws/devel ~/catkin_ws/src/AlterEGO_Adriano/alterego_robot/config \
       ~/catkin_ws/src/AlterEGO_Adriano/utils/alterego_battery_status ~/.ssh \
  && echo true > ~/catkin_ws/devel/setup.bash \
  && touch ~/catkin_ws/src/AlterEGO_Adriano/alterego_robot/config/SystemCheck.txt \
@@ -22,7 +23,7 @@ RUN su alterego-base -c 'mkdir -p ~/catkin_ws/devel ~/catkin_ws/src/AlterEGO_Adr
  && ln -s /fakeros/battery.txt ~/catkin_ws/src/AlterEGO_Adriano/utils/alterego_battery_status/BatteryStatus.txt \
  && echo "export ROBOT_NAME=robot_adriano" > ~/.bashrc'
 # vision PC user, with the key the webapp uses to reach the base
-RUN su alterego-vision -c 'mkdir -p ~/AlterEGO_Adriano/catkin_ws/devel ~/.ssh \
+RUN su alterego-vision -c 'mkdir -p ~/adriano-trial-20261118 && ln -s /opt/head_stack.sh ~/adriano-trial-20261118/head_stack.sh && mkdir -p ~/AlterEGO_Adriano/catkin_ws/devel ~/.ssh \
  && echo true > ~/AlterEGO_Adriano/catkin_ws/devel/setup.bash \
  && printf "export ROBOT_NAME=robot_adriano\nexport AlterEgoVersion=2\n" > ~/.bashrc \
  && ssh-keygen -q -t rsa -b 2048 -m PEM -N "" -f ~/.ssh/id_rsa' \

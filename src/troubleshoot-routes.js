@@ -43,8 +43,12 @@ const RESTARTABLE = {
     face_expressions: { host: 'base',   pkg: 'alterego_robot', launch: 'face_expressions.launch', version: true,
                         nodes: ['/face_expressions'] },
     // face_tracking.launch on vision starts BOTH face_tracker and face_recognition -> one function
+    // With Settings "Movimenti spontanei della testa" the head controller replaces face_tracker (altNodes): then the
+    // function is up with face_recognition + arbiter + head_attention, and a restart starts face_recognition only
+    // (face_tracking.launch would add a second writer on the head).
     face_tracking:    { host: 'vision', pkg: 'alterego_face_tracking', launch: 'face_tracking.launch',
-                        nodes: ['/face_tracker', '/face_recognition'] },
+                        nodes: ['/face_tracker', '/face_recognition'],
+                        altNodes: ['/head_command_arbiter', '/head_attention', '/face_recognition'] },
     tts:              { host: 'vision', pkg: 'alterego_text2speech', launch: 'text2speech_prefetch.launch',
                         nodes: ['/text2speech'] },
     stt:              { host: 'vision', pkg: 'alterego_conversation', launch: 'speech2text_multilang.launch',
@@ -176,14 +180,17 @@ function readPipelineState() {
     try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')).pipelineState; } catch (e) { return null; }
 }
 function isGroupUp(group, nodes) {
-    return group.nodes.every(function (n) { return nodes.indexOf('/' + ROBOT_NAME + n) !== -1; });
+    const all = function (list) { return list.every(function (n) { return nodes.indexOf('/' + ROBOT_NAME + n) !== -1; }); };
+    return all(group.nodes) || (!!group.altNodes && all(group.altNodes));
 }
+// The head controller runs: face_tracking restarts as face_recognition.launch alone.
+const FACE_RECOGNITION_ONLY = { host: 'vision', pkg: 'alterego_face_recognition', launch: 'face_recognition.launch', nodes: ['/face_recognition'] };
 
 // ---------------- restart ----------------
 let restartInProgress = false;
 
 async function restartGroup(id) {
-    const g = RESTARTABLE[id];
+    let g = RESTARTABLE[id];
     if (!g) return { ok: false, message: 'Questa funzione non si può riavviare da qui. Chiama il tecnico.' };
 
     // 1. Safety checks on fresh data
@@ -194,6 +201,8 @@ async function restartGroup(id) {
     const st = groupStatus(id, c);
     if (st.up && !st.duplicate) return { ok: true, message: 'Questa funzione sta già funzionando.' };
     if (st.duplicate && !st.fixableDuplicate) return { ok: false, message: 'Questa funzione è avviata due volte in un modo che non posso sistemare da qui. Chiama il tecnico.' };
+
+    if (id === 'face_tracking' && c.nodes.indexOf('/' + ROBOT_NAME + '/head_command_arbiter') !== -1) g = FACE_RECOGNITION_ONLY;
 
     const version = c.runningVersion || CONFIG_VERSION;
     if (g.version && !version) return { ok: false, message: 'Non riesco a capire la versione di Adriano. Chiama il tecnico.' };

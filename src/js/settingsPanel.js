@@ -11,6 +11,7 @@ const NODE_GROUPS = [
     ['Core', ['/rosout']],
     ['Speech', ['/text2speech', '/speech2text']],
     ['Perception', ['/face_tracker', '/face_recognition']],
+    ['Head controller', ['/head_command_arbiter', '/head_attention']],
     ['Body', GESTURE_MANAGER.ENABLED ? ['/bag_gesture_manager_node', '/gesture_manager_node'] : ['/rosbag_play']],
     ['Navigation', ['/move_base', '/navigation']],
     ['Tour', ['/obstacle_manager', '/navigation_server', '/top_level_state_machine_node']]

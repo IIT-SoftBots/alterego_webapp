@@ -468,11 +468,67 @@ def s_navigation_menu(sim):
     sim.shot('navigation_menu_after')
     return 'target after cancel; interrupt cancels'
 
+
+def head_events(since=0):
+    return [(h, w[1:]) for t, h, w in events() if t >= since and w[0] == 'head_stack']
+
+
+def head_alive():
+    return any(json.load(open(FR + '/launches/' + n))['key'].startswith('head_stack')
+               for n in os.listdir(FR + '/launches') if n.endswith('.json'))
+
+
+def s_head_stack_on(sim):
+    # Settings "Movimenti spontanei della testa" ON (default): the head controller instead of face_tracking.launch;
+    # Pausa stops it before PAUSED; Riprendi starts it again. Full mode: the autonomy node does the idle looks.
+    sim.reset()
+    start_full(sim)
+    assert state().get('pipelineState') == WORK_MODE, state()
+    he = head_events()
+    assert ('base', ['base-start']) in he and ('vision', ['vision-start']) in he, he
+    assert launched('face_tracking.launch') == 0 and launched('face_recognition.launch') == 1
+    wait(head_alive, 20, 'head nodes up')
+    t0 = time.time()
+    sim.press('mainBtn')  # Pausa
+    wait(lambda: state().get('pipelineState') == PAUSED, 90, 'paused')
+    assert ('vision', ['stop']) in head_events(t0), head_events(t0)
+    assert not head_alive(), 'PAUSED with the head controller running'
+    t1 = time.time()
+    sim.press('mainBtn')  # Riprendi
+    wait(lambda: state().get('pipelineState') == WORK_MODE, 200, 'resume')
+    he = head_events(t1)
+    assert ('base', ['base-start']) in he and ('vision', ['vision-start']) in he, he
+    assert launched('face_tracking.launch') == 0 and launched('face_recognition.launch') == 2
+    return 'start, pause, resume: head controller only; %s' % he
+
+
+def s_head_stack_balance(sim):
+    # Balance start: no autonomy node, so the standalone idle-look node runs.
+    sim.reset()
+    sim.settings_start('balance')
+    wait(lambda: state().get('pipelineState') == WORK_MODE or state().get('startFailed'), 300, 'balance start')
+    assert ('vision', ['vision-start', 'behaviour']) in head_events(), head_events()
+
+
+def s_head_stack_off(sim):
+    # Switch OFF: today's behaviour (face_tracking.launch), no head controller start.
+    sim.reset(settings={'headIdle': False})
+    start_full(sim)
+    assert state().get('pipelineState') == WORK_MODE, state()
+    assert launched('face_tracking.launch') == 1 and not any(a[0] != 'stop' for _, a in head_events()), head_events()
+    sim.press('mainBtn')
+    wait(lambda: state().get('pipelineState') == PAUSED, 90, 'paused')
+    sim.press('mainBtn')
+    wait(lambda: state().get('pipelineState') == WORK_MODE, 200, 'resume')
+    assert launched('face_tracking.launch') == 2 and not any(a[0] != 'stop' for _, a in head_events()), head_events()
+
+
 SCENARIOS = [s_base_down_at_load, s_base_hangs, s_happy_path, s_no_duplicate_launches, s_imu_first_launch_fails, s_stt_never_then_retry,
              s_stt_after_relaunch, s_roscore_fails, s_navigation_missing, s_face_tracker_missing, s_tts_floods_stdout,
              s_double_click_start, s_start_without_motion, s_tour_then_pause, s_low_battery_at_dock,
              s_low_battery_setting_off, s_restart_speech, s_emergency_button, s_navigation_menu,
-             s_pause_lifecycle, s_pause_node_stuck, s_unlock_relock]
+             s_pause_lifecycle, s_pause_node_stuck, s_unlock_relock, s_head_stack_on, s_head_stack_balance,
+             s_head_stack_off]
 
 
 def main():

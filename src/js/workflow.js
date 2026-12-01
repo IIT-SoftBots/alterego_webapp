@@ -1,6 +1,6 @@
 import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer, waitForNodes, waitForNodesGone} from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
-import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE, AUTONOMY, NAVIGATION_TARGETS, NAVIGATION_POSES } from './constants.js';
+import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE, AUTONOMY, HEAD_STACK, NAVIGATION_TARGETS, NAVIGATION_POSES } from './constants.js';
 import { showLoading, updateUI } from './utils.js';
 import { logStartupEvent, newStartupAttemptId } from './startupLog.js';
 import { loadSettings, getSetting } from './settings.js';
@@ -226,7 +226,8 @@ const waitThen = (check, cmd, what) =>
 const toLog = (name, cmd) => `mkdir -p ${AUTONOMY.LOG} && ${cmd} > ${AUTONOMY.LOG}/${name}-$(date +%Y%m%d-%H%M%S).out 2>&1`;
 
 // Start (full mode) and resume. Not in the static and balance modes: no navigation there, so the tour cannot run.
-export async function startAutonomy(robotName, attemptId) {
+// head: the head controller runs (HEAD_STACK), so the node also asks for the idle looks and the sorry SAY_NO.
+export async function startAutonomy(robotName, attemptId, head = false) {
     if (!AUTONOMY.ENABLED) return;
     const r = `/${robotName}`;
     // Inputs: lidar scan (navigation) and head yaw (qb_manager) for the visitor distance; move_base for the tour;
@@ -236,7 +237,7 @@ export async function startAutonomy(robotName, attemptId) {
         `timeout 3 rostopic echo -n1 ${r}/move_base/status >/dev/null 2>&1`].join(' && ');
     logStartupEvent(attemptId, 'startup.service', { stage: 'autonomy', outcome: 'dispatched' });
     sendLocalCommand(`${AUTONOMY_SETUP()} && export ROBOT_NAME=${robotName} && ` + waitThen(ready,
-        toLog('autonomy', `roslaunch adriano_autonomy autonomy.launch ${AUTONOMY.ARGS} enable_social_events:=${AUTONOMY.WAVE}`), 'autonomy'),
+        toLog('autonomy', `roslaunch adriano_autonomy autonomy.launch ${AUTONOMY.ARGS} enable_social_events:=${AUTONOMY.WAVE} enable_head_sorry:=${head} enable_head_idle_looks:=${head}`), 'autonomy'),
         { attemptId, stage: 'autonomy' });
 
     if (!AUTONOMY.WAVE) return;
@@ -454,6 +455,7 @@ async function stopRobot(ws, attemptId) {
 
     stopPowerMonitor(); // Need max. 1500 ms to close
     if (AUTONOMY.ENABLED) await stopAutonomy(await getRobotName());
+    await stopHead(await getRobotName());   // head to the centre before every node is killed
 
     // Kill everything
     logStartupEvent(attemptId, 'shutdown.phase', { stage: 'cleanup', outcome: 'dispatched' });
@@ -573,9 +575,42 @@ export function applySounds(robotName) {
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && timeout 20 bash -c '${soundParamsCmd(robotName)}'`);
 }
 
+// With the head controller (HEAD_STACK) the same switch arms / disarms its arbiter (the head then holds still).
 export function applyHeadMotion(robotName, enabled) {
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ` +
+        `(timeout 5 rosservice call /${robotName}/head_attention/arbiter/enable "data: ${enabled}" >/dev/null 2>&1 &) ; ` +
         `timeout 30 rostopic pub -l /${robotName}/face_tracking/auto_mode_status std_msgs/Bool "data: ${enabled}"`);
+}
+
+// Settings > Movimento "Movimenti spontanei della testa" (headIdle) with "Head movements" on; never in the static mode.
+export const headStackOn = mode => mode !== 'static' && getSetting('headMotion') !== false && getSetting('headIdle') !== false;
+
+// Start / Riprendi: face detection and head motion. A miss is logged, not fatal (as face_tracking before).
+// behaviour: the standalone idle-look node, only when the autonomy node (same policy built in) does not run.
+async function startHead(robotName, attemptId, mode, behaviour) {
+    const local = `${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && `;
+    if (!headStackOn(mode)) {
+        // Head-motion setting first (latched); the head stays still in the static mode whatever the setting.
+        if (mode === 'static' || !getSetting('headMotion')) applyHeadMotion(robotName, false);
+        logStartupEvent(attemptId, 'startup.service', { stage: 'face_tracking', outcome: 'dispatched' });
+        sendLocalCommand(local + LAUNCH_COMMANDS.FACE_TRACKING, { attemptId, stage: 'face_tracking' });
+        await checkOptionalNode(attemptId, 'face_tracking', `/${robotName}/face_tracker`);
+        return;
+    }
+    logStartupEvent(attemptId, 'startup.service', { stage: 'head_stack', outcome: 'dispatched', detail: `behaviour=${behaviour}` });
+    sendLocalCommand(local + LAUNCH_COMMANDS.FACE_RECOGNITION_LOG, { attemptId, stage: 'face_recognition' });
+    sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && bash ${HEAD_STACK.SCRIPT} base-start`,
+        { attemptId, stage: 'head_base' });
+    sendLocalCommand(local + `bash ${HEAD_STACK.SCRIPT} vision-start${behaviour ? ' behaviour' : ''}`, { attemptId, stage: 'head_vision' });
+    await checkOptionalNode(attemptId, 'face_recognition', `/${robotName}/face_recognition`);
+    for (const n of HEAD_STACK.NODES) await checkOptionalNode(attemptId, 'head_stack', `/${robotName}${n}`);
+}
+
+// Pausa / Home: head to the centre, then every head-controller node off. Harmless when it does not run.
+// Resolves when the script ends (about 6 s).
+export function stopHead(robotName) {
+    return sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && bash ${HEAD_STACK.SCRIPT} stop`,
+        undefined, true);
 }
 
 // Settings > Movimento "Gestures" also covers the breathing rosbag, which moves the body.
@@ -716,11 +751,7 @@ async function staticProcedures(ws, robotName, attemptId) {
     if (!master.ready) return false;
     await new Promise(r => setTimeout(r, 5000));
     // Head motion stays off in this mode whatever the setting: the head is a motor too.
-    applyHeadMotion(robotName, false);
-    logStartupEvent(attemptId, 'startup.service', { stage: 'face_tracking', outcome: 'dispatched' });
-    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.FACE_TRACKING}`,
-        { attemptId, stage: 'face_tracking' });
-    await checkOptionalNode(attemptId, 'face_tracking', `/${robotName}/face_tracker`);
+    await startHead(robotName, attemptId, 'static', false);
     await startAudio(ws, robotName, attemptId);
     return ensureSpeechReady(robotName, attemptId);
 }
@@ -747,12 +778,8 @@ export async function standUpProcedures(ws, robotName, attemptId, { navigation =
     sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.FACE_EXPRESSION}`,
         { attemptId, stage: 'face_expression' });
 
-    // Start FACE TRACKING and FACE RECOGNITION (head-motion setting published first, latched)
-    if (!getSetting('headMotion')) applyHeadMotion(robotName, false);
-    logStartupEvent(attemptId, 'startup.service', { stage: 'face_tracking', outcome: 'dispatched' });
-    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.FACE_TRACKING}`,
-        { attemptId, stage: 'face_tracking' });
-    await checkOptionalNode(attemptId, 'face_tracking', `/${robotName}/face_tracker`);
+    // Face detection and head motion: face_tracking.launch, or the head controller (HEAD_STACK).
+    await startHead(robotName, attemptId, navigation ? 'full' : 'balance', !(navigation && AUTONOMY.ENABLED));
 
     // Start Audio Services
     await startAudio(ws, robotName, attemptId);
@@ -794,7 +821,7 @@ export async function standUpProcedures(ws, robotName, attemptId, { navigation =
 
     // Autonomy last, full mode only: it waits on the vision for scan, head yaw, speech2text and move_base before it starts.
     lastTourStatus = null; tourHomeDeadline = null; tourHomeDone = false;
-    await startAutonomy(robotName, attemptId);
+    await startAutonomy(robotName, attemptId, headStackOn('full'));
 
     return true;
 }
@@ -877,13 +904,15 @@ export async function goHomeProcedures(ws, robotName, sendDock = true) {
     // Send Home
     await stopAutonomy(robotName, true);   // tour stop + engagement off; the node stays for the pose restore
 
-    // Stop Face Tracking and Recognition (to do before adjust docking)
+    // Stop Face Tracking and Recognition (to do before adjust docking); the head controller back to the centre and off
+    const headStopped = stopHead(robotName);
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION}`);
     await new Promise(r => setTimeout(r, 3000));
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_TRACKING}`);
     await new Promise(r => setTimeout(r, 3000));
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT}`);
     await new Promise(r => setTimeout(r, 3000));
+    await headStopped;
     
     // Navigation from current position to home room
     // sendDock false: the autonomy tour already published DockStation (its own return home); never a second one.
@@ -1050,12 +1079,12 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
     logStartupEvent(attemptId, 'resume.begin', { pipelineState: state.pipelineState, detail: `mode=${state.startMode}` });
     await loadSettings();
     const noMotion = state.startMode === 'static';
+    const mode = state.startMode || 'full';
+    const autonomyRuns = AUTONOMY.ENABLED && (mode === 'full' || mode === 'tour');
     showLoading(true);
     try {
-    // Start FACE TRACKING (head-motion setting published first, latched)
-    if (noMotion || !getSetting('headMotion')) applyHeadMotion(robotName, false);
-    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.FACE_TRACKING}`);
-    await checkOptionalNode(attemptId, 'face_tracking', `/${robotName}/face_tracker`);
+    // Face detection and head motion: face_tracking.launch, or the head controller (HEAD_STACK).
+    await startHead(robotName, attemptId, mode, !autonomyRuns);
 
     // Start Audio Services
     await reStartAudio(ws, robotName);
@@ -1074,9 +1103,9 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
     }
 
     // Autonomy again, full start only (it waits for its inputs on the vision; the tour stays idle until a new "start")
-    if (AUTONOMY.ENABLED && (!state.startMode || state.startMode === 'full' || state.startMode === 'tour')) {
+    if (autonomyRuns) {
         lastTourStatus = null; tourHomeDone = false;
-        await startAutonomy(robotName, attemptId);
+        await startAutonomy(robotName, attemptId, headStackOn(mode));
         // Spinner until the node (and the wave detector) run. Measured 2026-12-01: the node was up 7 s after dispatch.
         // A miss does not keep the robot paused (speech works); it is logged and shown.
         const nodes = [AUTONOMY.NODE, ...(AUTONOMY.WAVE ? [`/${robotName}${AUTONOMY.DETECTOR}`] : [])];
@@ -1125,6 +1154,7 @@ export async function pauseProcedures(ws, state, robotName) {
     try {
     // Then autonomy: the tour drives move_base and would keep driving through Pause.
     await stopAutonomy(robotName);
+    const headStopped = stopHead(robotName);   // head to the centre, controller off; awaited before PAUSED
 
     // Stop Face Recognition
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION}`);
@@ -1136,6 +1166,7 @@ export async function pauseProcedures(ws, state, robotName) {
     // Stop Breath Rosbag
     sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_BREATH}`);
 
+    await headStopped;
     let check = await waitForNodesGone(pauseNodes(robotName), PAUSE_PROCS, PAUSE_GONE_MS);
     if (!check.gone) {
         logStartupEvent(attemptId, 'pause.check', { stage: 'nodes', outcome: 'retry', detail: check.alive.join(',').slice(0, 200) });

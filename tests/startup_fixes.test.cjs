@@ -16,7 +16,8 @@ const EVENT_RE = /^([a-z]+\.)?[a-z_]{2,40}$/;  // server whitelist in src/webapp
 async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' }, stuck = new Set(),
     waitReply = () => 'data: "{\\"state\\": \\"NAVIGATING\\"}"' }) {
     const log = { launches: [], events: [], popups: [], order: [], commands: [], calls: [] };
-    const cfg = { autoShutdownOnDock: true, headMotion: true, gestures: true, ...settings };
+    // headIdle false: the tests written before the head controller keep face_tracking.launch (testHeadStack covers ON).
+    const cfg = { autoShutdownOnDock: true, headMotion: true, headIdle: false, gestures: true, ...settings };
     let ids = 0;
     const waitForNodes = async (nodes) => {
         const missing = nodes.filter(n => !present.has(n));
@@ -60,6 +61,7 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
                 BREATH: 'launch_breath', SAY_TIRED: 'launch_say_tired', NAVIGATION: 'launch_nav', ROSCORE: 'launch_roscore',
                 TOUR_NAVIGATION: 'launch_tour_nav', TOUR_STATE_MACHINE: 'launch_tour_sm',
                 TOUR_NODES: ['/obstacle_manager', '/navigation_server', '/top_level_state_machine_node'] }),
+            HEAD_STACK: { SCRIPT: 'HS', NODES: ['/head_command_arbiter', '/head_attention'] },
             STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3, PAUSED: 4 },
             AUTONOMY: { ENABLED: autonomy, WAVE: false, ENV: 'autoenv', LOG: 'log', ARGS: 'args', NODE: '/adriano_autonomy',
                 DETECTOR: '/social_gesture_detector', TOUR_TOPIC: '/tour/command', TOUR_STATUS: '/tour/status',
@@ -346,6 +348,58 @@ async function testRetryAfterFailedStart() {
 
 const NAV = [`/${R}/move_base`, `/${R}/navigation`];
 const has = (list, re) => list.some(c => re.test(c));
+
+// Settings "Movimenti spontanei della testa" (headIdle): Start / Riprendi run the head controller instead of
+// face_tracking.launch; the autonomy node gets the head flags; Pausa / Home stop it; OFF, static or headMotion off:
+// face_tracking.launch as before.
+async function testHeadStack() {
+    const up = () => new Set([TTS, STT, '/rosout', ...NAV]);
+    const ON = { headIdle: true };
+    const vision = (w, re) => has(w.log.launches, re), base = (w, re) => has(w.log.commands, re);
+    // Full start, autonomy on: the controller, the autonomy node does the idle looks (no standalone node).
+    let w = await loadWorkflow({ present: up(), autonomy: true, settings: ON });
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a'), true);
+    assert.ok(base(w, /&& bash HS base-start$/), 'base: arbiter + lease stub');
+    assert.ok(vision(w, /&& bash HS vision-start$/), 'vision: attention + gesture server, no standalone behaviour');
+    assert.ok(!vision(w, /launch_face$/), 'no face_tracker (second head writer)');
+    assert.ok(vision(w, /FACE_RECOGNITION_LOG/), 'face_recognition alone');
+    assert.ok(vision(w, /autonomy\.launch .*enable_head_sorry:=true enable_head_idle_looks:=true/), 'autonomy head flags on');
+    // Balance start: no autonomy node, the standalone idle-look node runs.
+    w = await loadWorkflow({ present: up(), autonomy: true, settings: ON });
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a', 'balance'), true);
+    assert.ok(vision(w, /&& bash HS vision-start behaviour$/));
+    // Static start: head still, face_tracking.launch with auto mode false, no controller.
+    w = await loadWorkflow({ present: up(), autonomy: true, settings: ON });
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a', 'static'), true);
+    assert.ok(vision(w, /launch_face$/) && !vision(w, /HS vision-start/) && !base(w, /HS base-start/));
+    // OFF, and headMotion off with headIdle on: today's path; autonomy head flags off.
+    for (const settings of [{ headIdle: false }, { headIdle: true, headMotion: false }]) {
+        w = await loadWorkflow({ present: up(), autonomy: true, settings });
+        assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a'), true);
+        assert.ok(vision(w, /launch_face$/) && !vision(w, /HS vision-start/) && !base(w, /HS base-start/), JSON.stringify(settings));
+        assert.ok(vision(w, /enable_head_sorry:=false enable_head_idle_looks:=false/), 'autonomy head flags off');
+    }
+    // Pausa: the controller stops (head to the centre) before PAUSED; Riprendi starts it again with the flags.
+    const present = up();
+    present.add('/adriano_autonomy');
+    w = await loadWorkflow({ present, autonomy: true, settings: ON, onLaunch: relaunching(present) });
+    const state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await w.wf.pauseProcedures({ send() {} }, state, R), true);
+    const o = w.log.order;
+    const stop = o.findIndex(c => /&& bash HS stop$/.test(c));
+    assert.ok(stop >= 0 && stop < o.indexOf('pause.complete'), 'stop before PAUSED');
+    assert.equal(await w.wf.restartFromPauseProcedures({ send() {} }, state, R), true);
+    assert.ok(o.findIndex(c => /HS vision-start$/.test(c)) > stop && o.findIndex(c => /HS base-start$/.test(c)) > stop, 'resume restarts it');
+    assert.ok(!vision(w, /launch_face$/));
+    assert.ok(vision(w, /autonomy\.launch .*enable_head_idle_looks:=true/));
+    // Home stops it too.
+    w = await loadWorkflow({ present: up(), autonomy: true, settings: ON });
+    await w.wf.goHomeProcedures({ send() {} }, R);
+    assert.ok(vision(w, /&& bash HS stop$/), 'home stops the controller');
+    // The settings switch arms / disarms the arbiter too.
+    w.wf.applyHeadMotion(R, false);
+    assert.ok(vision(w, /head_attention\/arbiter\/enable "data: false"/));
+}
 
 async function testStartModes() {
     // Start without motion: no IMU, body, docking move, breath or navigation; head off before face tracking.
@@ -712,6 +766,7 @@ process.exitCode = 1;
     await testLowBatteryShutdownLogged();
     await testRetryAfterFailedStart();
     await testStartModes();
+    await testHeadStack();
     await testAutoShutdownSetting();
     await testTour();
     await testAutonomyTour();

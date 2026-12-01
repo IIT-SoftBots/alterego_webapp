@@ -1,8 +1,8 @@
 #!/bin/sh
-# From the laptop: copy code to droplet-midmain, (re)build the simulated robot, run the scenarios there.
+# From the laptop: copy code to ARIA-main, (re)build the simulated robot, run the scenarios there.
 # Usage: bash tests/sim/run.sh [scenario ...]
 set -eu
-HOST=${CHECK_HOST:-emanuele@100.85.38.88}
+HOST=${CHECK_HOST:-emanuele@100.94.219.92}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 ssh "$HOST" 'mkdir -p /tmp/alterego-sim/w /tmp/alterego-sim/tests'
 rsync -a --delete --exclude node_modules --exclude state.json --exclude settings.json "$REPO/src/" "$HOST:/tmp/alterego-sim/w/src/"
