@@ -10,6 +10,7 @@ import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
 import { overrideInitRobotState, restartAuto } from './workflow.js';
 import { initActivity } from './activity.js';
+import { initNavigation } from './navigation.js';
 import { initTroubleshoot } from './troubleshoot.js';   // TEST COPY
 
 // Stato globale dell'applicazione
@@ -120,6 +121,7 @@ async function initApp() {
     const resComp = await loadComponent('status-panel', 'components/status-panel.html');
     initTroubleshoot();   // TEST COPY: pulsante "Controlla Adriano"
     initActivity();       // what the robot is doing: lock screen + status panel
+    initNavigation();     // Navigazione: Mostra 1-3 or Casa
 
     // Configura i pulsanti
     const mainBtn = document.getElementById('mainBtn');

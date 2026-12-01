@@ -12,6 +12,10 @@ let docked = false;
 let last = null;            // last /api/activity answer
 let failed = false;
 
+export function getRobotState() {
+    return { pipelineState, docked };
+}
+
 // Called by updateUI / the battery monitor
 export function setRobotState(newPipelineState, isDocked) {
     if (newPipelineState !== undefined && newPipelineState !== null) pipelineState = newPipelineState;
@@ -45,7 +49,7 @@ export function describe(a, state, isDocked) {
                                         : { icon: 'fa-pause', text: 'Giro in pausa', sub: `Prossima tappa: ${s}`, tone: 'wait' }; break;
             case 'RETRY':      base = { icon: 'fa-rotate', text: `Riprovo ad andare a ${s}`, tone: 'wait' }; break;
             case 'HOME':       base = isDocked
-                                        ? { icon: 'fa-charging-station', text: 'Sono a casa', sub: 'Mi sto ricaricando', tone: 'ok' }
+                                        ? { icon: 'fa-bed', text: 'Sono a casa', sub: 'Mi sto riposando', tone: 'ok' }
                                         : { icon: 'fa-house', text: 'Sto tornando a casa', tone: 'move' }; break;
             case 'STOPPED':    base = tour.reason === 'tour_complete'
                                         ? { icon: 'fa-flag-checkered', text: 'Ho finito il giro', tone: 'ok' }
@@ -55,7 +59,7 @@ export function describe(a, state, isDocked) {
     }
 
     if (!base) {
-        if (isDocked || state === STATE.DOCKED) base = { icon: 'fa-charging-station', text: 'Sono a casa', sub: 'Mi sto ricaricando', tone: 'ok' };
+        if (isDocked || state === STATE.DOCKED) base = { icon: 'fa-bed', text: 'Sono a casa', sub: 'Mi sto riposando', tone: 'ok' };
         else switch (state) {
             case STATE.WORK_MODE:               base = { icon: 'fa-face-smile', text: 'Sono pronto', tone: 'ok' }; break;
             case STATE.ACTIVATE_ROBOT:
@@ -76,7 +80,7 @@ export function describe(a, state, isDocked) {
 
 // expression of Adriano's face for a situation without talking/thinking
 function faceFor(d) {
-    if (d.icon === 'fa-charging-station') return 'home';
+    if (d.icon === 'fa-bed') return 'home';
     if (d.icon === 'fa-moon' || d.tone === 'off') return 'sleep';
     if (d.tone === 'move') return 'move';
     if (d.tone === 'talk') return 'talk';

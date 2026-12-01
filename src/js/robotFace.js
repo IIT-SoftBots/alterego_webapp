@@ -86,7 +86,7 @@ const FACES = {
   think: () => BROWS(6, -6, -3) + EYES(4, -4) + SMALL_O + EXTRA.think,
   wait:  () => BROWS(8, -8) + EYES(0, 2) + FLAT,
   sleep: () => BROWS(0, 0, 2) + EYES_CLOSED + FLAT + EXTRA.sleep,
-  home:  () => BROWS(-4, 4, -2) + EYES_HAPPY + SMILE + EXTRA.home
+  home:  () => BROWS(-4, 4, -2) + EYES_HAPPY + SMILE   // at home, resting: happy closed eyes
 };
 
 export function face(expr, withBody) {

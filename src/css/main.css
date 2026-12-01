@@ -534,3 +534,45 @@ body, h1, h2, h3, h4, p, span, small, div, label, button, input, select, textare
 .activity-now .act-words { flex: 1; min-width: 0; }
 .act-text, .act-sub { white-space: nowrap; max-width: 100%; }
 .lock-activity .act-text, .lock-activity .act-sub { width: 100%; }
+
+/* John 2026-12-01: Navigazione button + "Dove vado?" picker */
+.panel-actions .debug-button { min-width: 0; padding: 0 12px; gap: 10px; font-size: 1.25rem; }
+.panel-actions .debug-button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-actions .debug-button .wrench-icon { width: 26px; height: 26px; }
+.nav-button { background: #1484b8; }
+.nav-button:hover { background: #106e99; }
+.nav-button i { font-size: 24px; }
+.nav-popup .swal2-title { font-size: 34px !important; }
+.nav-popup .swal2-cancel { font-size: 22px !important; padding: 12px 34px !important; border-radius: 12px !important; }
+.nav-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.nav-place { min-height: 120px; border: none; border-radius: 16px; background: #4f6e90; color: #fff; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    font-size: 1.6rem; font-weight: 700; box-shadow: 0 4px 8px rgba(0,0,0,.15); }
+.nav-place i { font-size: 2.2rem; }
+.nav-place.home { background: #1484b8; }
+.nav-place:active { transform: scale(.97); }
+
+/* John 2026-12-01: partner logos at the bottom of the lock screen */
+.lock-logos { position: absolute; left: 12px; right: 12px; bottom: 56px; display: flex; align-items: center; justify-content: space-around;
+    gap: 14px; padding: 12px 16px; background: rgba(255,255,255,.95); border-radius: 18px; box-shadow: 0 6px 16px rgba(0,0,0,.25); }
+.lock-logos img { display: block; min-width: 0; flex: 1 1 0; max-height: 46px; object-fit: contain; -webkit-user-drag: none; }
+.lock-logos img[alt^="Camera"] { max-height: 60px; }   /* this file has wide empty margins */
+.lock-hint { bottom: 18px; }
+.lock-activity { top: 44%; }
+#unlockOverlay { padding: 0 !important; box-sizing: border-box; }
+.panel-actions .debug-button { font-size: 1.15rem; gap: 8px; padding: 0 10px; }
+.panel-actions .debug-button .wrench-icon, .nav-button i { width: 22px; height: 22px; font-size: 20px; }
+/* Camera di Commercio on top, Sapienza and Babelscape side by side below */
+.lock-logos { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; justify-items: center; padding: 10px 18px; }
+.lock-logos img { width: 100%; max-height: 44px; }
+.lock-logos img.logo-top { grid-column: 1 / -1; width: 70%; max-height: 64px; }
+.lock-activity { top: 41%; }
+
+/* Camera di Commercio bigger than the other two (file trimmed of its empty margins) */
+.lock-logos img.logo-top { width: 88%; max-height: 84px; margin: 4px 0 6px; }
+.lock-logos img:not(.logo-top) { max-height: 38px; }
+.lock-logos img[alt^="Camera"] { max-height: 84px; }
+/* Camera di Commercio: original file (with its margins), a bit bigger than the others, some space below it */
+.lock-logos { row-gap: 14px; padding: 8px 18px 14px; }
+.lock-logos img.logo-top, .lock-logos img[alt^="Camera"] { width: 78%; max-height: 74px; margin: 0 0 4px; }
+.lock-logos img:not(.logo-top) { max-height: 40px; }
