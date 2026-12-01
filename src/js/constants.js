@@ -102,7 +102,8 @@ export let LAUNCH_COMMANDS = {
 export const GESTURE_MANAGER = {
     ENABLED: true,
     WS: '~/adriano-trial-20261130/wave-accel-ws',
-    LAUNCH: '~/adriano-trial-20261130/handover.launch',
+    // = handover-20261123b/handover.launch, renamed: troubleshoot-routes.js reads a running handover.launch as a test.
+    LAUNCH: '~/adriano-trial-20261130/gesture_manager.launch',
 };
 const AUTONOMY_SRC = '~/adriano-trial-20261123/autonomy/src';
 export const AUTONOMY = {
@@ -188,7 +189,8 @@ export function updateLaunchCommands() {
     LAUNCH_COMMANDS.TARGET_LOC = 'Mostra1';
     LAUNCH_COMMANDS.DOCK_STATION = 'DockStation';    
     LAUNCH_COMMANDS.ADJUST_DOCKING = '/adjust_docking';
-    // Both handover.launch nodes are required="true": killing one ends the launch; both are named for clarity.
+    // Both gesture_manager.launch nodes are required="true": killing one ends the launch; both are named for clarity.
+    LAUNCH_COMMANDS.BREATH_NODE = GESTURE_MANAGER.ENABLED ? '/bag_gesture_manager_node' : '/rosbag_play';   // Start's check
     LAUNCH_COMMANDS.STOP_BREATH = GESTURE_MANAGER.ENABLED ? '/bag_gesture_manager_node /robot_adriano/gesture_manager_node' : '/rosbag_play';
     
     // Stop Body Movement Nodes

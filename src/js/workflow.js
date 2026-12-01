@@ -657,7 +657,7 @@ export async function standUpProcedures(ws, robotName, attemptId, { navigation =
     await startAudio(ws, robotName, attemptId);
 
     // Start Breath Rosbag
-    if (startBreath(robotName, attemptId)) await checkOptionalNode(attemptId, 'breath', `/${robotName}/rosbag_play`);
+    if (startBreath(robotName, attemptId)) await checkOptionalNode(attemptId, 'breath', `/${robotName}${LAUNCH_COMMANDS.BREATH_NODE}`);
 
     // STT and TTS must be up before WORK_MODE (11 Nov: WORK_MODE was reported with STT dead).
     if (!(await ensureSpeechReady(robotName, attemptId))) return false;
