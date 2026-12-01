@@ -233,6 +233,7 @@ async function testStartWaitsForBase() {
         querySelector: () => ({ textContent: '' }) });   // John's maintenance button needs toggle and querySelector
     const document = { getElementById: id => (els[id] = els[id] || el()), querySelector: q => (els[q] = els[q] || el()) };
     const utils = await loadModule('utils.js', {
+        './activity.js': { setRobotState() {} },   // John's activity screen
         './api.js': { sendLocalCommand() {} },
         './batterymonitor.js': { batteryMonitor: { getPowerAlert: () => false } },
         './constants.js': {
@@ -328,6 +329,7 @@ async function testRetryAfterFailedStart() {
         querySelector: () => ({ textContent: '' }) });   // John's maintenance button needs toggle and querySelector
     const document = { getElementById: id => (els[id] = els[id] || el()), querySelector: q => (els[q] = els[q] || el()) };
     const utils = await loadModule('utils.js', {
+        './activity.js': { setRobotState() {} },   // John's activity screen
         './api.js': { sendLocalCommand() {} },
         './batterymonitor.js': { batteryMonitor: { getPowerAlert: () => false } },
         './constants.js': { STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3 },
