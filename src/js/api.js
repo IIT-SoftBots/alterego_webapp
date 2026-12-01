@@ -271,7 +271,7 @@ export async function initializeIMU(ws, robotName, attemptId) {
         // First popup - Calibration warning
         /*const initIMU = await showSyncedPopup(ws, {
             title: 'Calibrazione in corso',
-            text: "Non toccare il robot durante la calibrazione.",
+            text: "Non toccare Adriano durante la calibrazione.",
             icon: 'warning',
             showCancelButton: false,
             allowOutsideClick: false,
@@ -295,7 +295,7 @@ export async function initializeIMU(ws, robotName, attemptId) {
         // Second popup - Calibration progress
         await showSyncedPopup(ws, {
             title: 'Calibrazione del sensore di equilibrio…',
-            html: 'Do not touch the robot during calibration. Wait for 5 seconds',
+            html: 'Non toccare Adriano durante la calibrazione. Attendi 5 secondi.',
             timer: 5000,
             timerProgressBar: true,
             allowOutsideClick: false,
@@ -540,8 +540,8 @@ export async function handleDockingMovement(ws, robotName, direction, maxLinDist
         
         // Popup - Info to clear space
         await showSyncedPopup(ws, {
-            title: 'Il robot si sposta ' + ((direction=="forward")?'in avanti':'indietro'),
-            text: 'Attenzione! Libera lo spazio ' + ((direction=="forward")?'davanti al':'dietro il') + ' robot…',
+            title: 'Adriano si sposta ' + ((direction=="forward")?'in avanti':'indietro'),
+            text: 'Attenzione! Libera lo spazio ' + ((direction=="forward")?'davanti ad':'dietro ad') + ' Adriano…',
             icon: 'info',
             timer: 5000,
             timerProgressBar: true,
@@ -572,7 +572,7 @@ export async function handleDockingMovement(ws, robotName, direction, maxLinDist
         if (!started.ready) return true;
 
         Swal.fire({
-            title: 'Il robot si sta spostando ' + ((direction=="forward")?'in avanti':'indietro') + '…', text: 'Attendi…',
+            title: 'Adriano si sta spostando ' + ((direction=="forward")?'in avanti':'indietro') + '…', text: 'Attendi…',
             allowOutsideClick: false, allowEscapeKey: false, showConfirmButton: false,
             didOpen: () => Swal.showLoading()
         });
@@ -627,7 +627,7 @@ export async function initializeSystem(ws, robotName, attemptId) {
 
         const confirmWheels = await showSyncedPopup(ws, { // Added await and variable to store result
             title: 'Attivazione delle ruote',
-            text: 'Attenzione! Il robot sta attivando l\'equilibrio…', // RAISE the ROBOT and then Click OK to continue.', // Modified text
+            text: 'Attenzione! Adriano sta attivando l\'equilibrio…', // RAISE the ROBOT and then Click OK to continue.', // Modified text
             icon: 'warning',
             timer: 5000, // Removed timer
             timerProgressBar: true, // Removed timer progress bar
@@ -702,7 +702,7 @@ export async function initializeSystem(ws, robotName, attemptId) {
         console.error('Error in system initialization:', error);
         await showSyncedPopup(ws, {
             title: 'Errore',
-            text: 'L\'avvio del robot non è riuscito. Chiama il tecnico.',
+            text: 'L\'avvio di Adriano non è riuscito. Chiama il tecnico.',
             icon: 'error'
         });
         return false;
@@ -788,7 +788,7 @@ export async function checkStability(ws, robotName) {
             // Show progress popup with stability checking
             showSyncedPopup(ws, {
                 title: 'Controllo dell\'equilibrio…',
-                text: 'Attendi e solleva il robot',
+                text: 'Attendi e solleva Adriano',
                 allowOutsideClick: false,
                 allowEscapeKey: false,
                 showConfirmButton: false,

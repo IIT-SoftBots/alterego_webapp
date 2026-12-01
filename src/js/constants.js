@@ -326,19 +326,19 @@ export function updateLaunchCommands() {
 export const UI_STATES = {
     POWER_OFF: {
         color: '#ef4444',
-        text: 'Alimentazione: spenta'
+        text: 'spenta'
     },
     POWER_ON: {
         color: '#22c55e',
-        text: 'Alimentazione: accesa'
+        text: 'accesa'
     },
     SYSTEM_READY: {
         color: '#eab308',
-        text: 'Stato: pronto'
+        text: 'pronto'
     },
     SYSTEM_RUNNING: {
         color: '#22c55e',
-        text: 'Stato: al lavoro'
+        text: 'al lavoro'
     },
     BATTERY_ALERT: {
         color: '#eab308',

@@ -32,7 +32,7 @@ export async function handleMainButtonClick(ws, state, robotName) {
             // Mostra errore se non connesso
             const popupData = {
                 title: 'Errore',
-                text: 'Il computer del robot (base) non risponde. Aspetta un minuto e riprova.',
+                text: 'Il computer di Adriano (base) non risponde. Aspetta un minuto e riprova.',
                 icon: 'error'
             };
             
@@ -79,8 +79,8 @@ export async function handleMainButtonClick(ws, state, robotName) {
             
             // First popup - Global warning
             const warnAnsw = await showSyncedPopup(ws, {
-                title: 'Accendi il robot',
-                text: "Il robot si sposterà un po' indietro e si attiverà. Vuoi continuare?",
+                title: 'Accendi Adriano',
+                text: "Adriano si sposterà un po' indietro e si attiverà. Vuoi continuare?",
                 icon: 'warning',
                 showCancelButton: true, cancelButtonText: 'Annulla',
                 allowOutsideClick: false,

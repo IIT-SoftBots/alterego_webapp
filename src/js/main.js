@@ -10,6 +10,7 @@ import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, startBatteryCh
 import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
 import { overrideInitRobotState, restartAuto } from './workflow.js';
+import { initActivity } from './activity.js';
 import { initTroubleshoot } from './troubleshoot.js';   // TEST COPY
 
 // Stato globale dell'applicazione
@@ -124,7 +125,8 @@ async function initApp() {
     // Carica i componenti UI
     const resLoad = await loadComponent('button-grid', 'components/button-grid.html');
     const resComp = await loadComponent('status-panel', 'components/status-panel.html');
-    initTroubleshoot();   // John: "Controlla il robot" button
+    initTroubleshoot();   // John: "Controlla Adriano" button
+    initActivity();       // John: what Adriano is doing: lock screen + status panel
     await loadComponent('settings-panel', 'components/settings-panel.html');
 
     // Connect after the controls exist: the server sends state immediately on connect.

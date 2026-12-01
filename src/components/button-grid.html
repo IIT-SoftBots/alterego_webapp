@@ -1,7 +1,7 @@
 <div class="button-grid">
     <button id="mainBtn" class="control-button main-button">
         <i class="fas fa-circle-play"></i>
-        <span>Accendi robot</span>
+        <span>Accendi Adriano</span>
     </button>
   
     <button id="secondBtn" class="control-button second-button" disabled>
@@ -11,7 +11,16 @@
 </div>
 
 <div id="popupOverlay" class="popup-overlay"></div>
-<div id="unlockOverlay" class="popup-overlay"><i class="fa fa-lock"></i></div>
+<!-- John 2026-12-01: the lock screen also says what the robot is doing (tour, speaking, thinking) -->
+<div id="unlockOverlay" class="popup-overlay">
+    <i class="fa fa-lock lock-icon"></i>
+    <div class="lock-activity tone-off" data-activity>
+        <div class="act-face-wrap"><div class="act-face" data-body></div><i class="act-icon fas fa-moon"></i></div>
+        <div class="act-text">Sono spento</div>
+        <div class="act-sub" style="display:none"></div>
+    </div>
+    <div class="lock-hint">Tocca 3 volte per sbloccare</div>
+</div>
 <div id="popup" class="popup">
     <h3 style="text-align: center;">Menu tecnico</h3>
     <div class="button-grid">
@@ -51,7 +60,7 @@
 
 <div id="loadingOverlay" class="loading-overlay">
     <div class="loading-spinner"></div>
-    <div class="loading-text">Il robot sta lavorando, attendi…</div>
+    <div class="loading-text">Adriano sta lavorando, attendi…</div>
 </div>
 
 <div id="popupVolume" class="popup-volume">

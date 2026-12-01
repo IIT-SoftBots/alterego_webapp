@@ -13,7 +13,7 @@ export async function handlePowerButtonClick(ws, state) {
             // Mostra errore se non connesso
             const popupData = {
                 title: 'Errore',
-                text: 'Il computer del robot (base) non risponde. Aspetta un minuto e riprova.',
+                text: 'Il computer di Adriano (base) non risponde. Aspetta un minuto e riprova.',
                 icon: 'error'
             };
             

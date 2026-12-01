@@ -71,6 +71,8 @@ app.post('/api/settings', (req, res) => {
 
 // troubleshoot check / restart routes (John, 2026-11-23)
 require('./troubleshoot-routes')(app);
+// what the robot is doing now (tour, speaking, thinking) for the lock screen (John, 2026-12-01)
+require('./activity-routes')(app);
 
 app.post('/api/startup-log', (req, res) => {
     const { attemptId, event, clientTime, stage, outcome, pipelineState, isPowered, detail } = req.body || {};

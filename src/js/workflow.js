@@ -461,8 +461,8 @@ async function stopRobot(ws, attemptId) {
 
     // Popup - Wait nodes have been killed
     await showSyncedPopup(ws, {
-        title: 'Spegnimento del robot',
-        text: "Il robot si sta disattivando. Attendi…",
+        title: 'Spegnimento di Adriano',
+        text: "Adriano si sta disattivando. Attendi…",
         icon: 'warning',
         showCancelButton: false,
         allowOutsideClick: false,
@@ -485,8 +485,8 @@ async function deactivateRobot(ws) {
     
     // Popup - Wait nodes have been killed
     await showSyncedPopup(ws, {
-        title: 'Spegnimento del robot',
-        text: "Il robot si sta disattivando. Attendi…",
+        title: 'Spegnimento di Adriano',
+        text: "Adriano si sta disattivando. Attendi…",
         icon: 'warning',
         showCancelButton: false,
         allowOutsideClick: false,
@@ -1211,8 +1211,8 @@ export async function restartAuto(ws, state, robotName) {
 
     // Popup - Info to auto restart
     await showSyncedPopup(ws, {
-        title: 'Il robot riparte',
-        text: "Attenzione! Tra poco il robot si sposterà indietro e si riattiverà.",
+        title: 'Adriano riparte',
+        text: "Attenzione! Tra poco Adriano si sposterà indietro e si riattiverà.",
         icon: 'warning',
         showCancelButton: false,
         allowOutsideClick: false,
