@@ -9,6 +9,7 @@ import { getRobotName, pingRemoteComputer, sendCommand, showSyncedPopup, startBa
 import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
 import { overrideInitRobotState, restartAuto } from './workflow.js';
+import { initActivity } from './activity.js';
 import { initTroubleshoot } from './troubleshoot.js';   // TEST COPY
 
 // Stato globale dell'applicazione
@@ -117,7 +118,8 @@ async function initApp() {
     // Carica i componenti UI
     const resLoad = await loadComponent('button-grid', 'components/button-grid.html');
     const resComp = await loadComponent('status-panel', 'components/status-panel.html');
-    initTroubleshoot();   // TEST COPY: pulsante "Controlla il robot"
+    initTroubleshoot();   // TEST COPY: pulsante "Controlla Adriano"
+    initActivity();       // what the robot is doing: lock screen + status panel
 
     // Configura i pulsanti
     const mainBtn = document.getElementById('mainBtn');
@@ -189,7 +191,7 @@ async function initApp() {
         // Mostra errore se non connesso
         const popupData = {
             title: 'Errore',
-            text: 'Il computer del robot (base) non risponde ancora. Riprovo tra 5 secondi…',
+            text: 'Il computer di Adriano (base) non risponde ancora. Riprovo tra 5 secondi…',
             icon: 'warning',
             timer: 5000, // Removed timer
             timerProgressBar: true, // Removed timer progress bar

@@ -21,8 +21,8 @@ export async function handleSecondButtonClick(ws, state, robotName) {
 
             // First popup - Global warning
             const warnAnsw = await showSyncedPopup(ws, {
-                title: 'Spegni il robot',
-                text: "Il robot verrà disattivato e i computer si spegneranno. Vuoi continuare?",
+                title: 'Spegni Adriano',
+                text: "Adriano verrà disattivato e i computer si spegneranno. Vuoi continuare?",
                 icon: 'warning',
                 showCancelButton: true, cancelButtonText: 'Annulla',
                 allowOutsideClick: false,
@@ -47,7 +47,7 @@ export async function handleSecondButtonClick(ws, state, robotName) {
             // Clicked to Go Home
             const warnAnsw = await showSyncedPopup(ws, {
                 title: 'Torna in base',
-                text: "Il robot andrà da solo verso la base di ricarica. Vuoi continuare?",
+                text: "Adriano andrà da solo verso la base di ricarica. Vuoi continuare?",
                 icon: 'warning',
                 showCancelButton: true, cancelButtonText: 'Annulla',
                 allowOutsideClick: false,

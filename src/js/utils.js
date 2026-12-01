@@ -1,6 +1,7 @@
 import { sendLocalCommand } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { STATE, UI_STATES } from './constants.js';
+import { setRobotState } from './activity.js';
 
 // Salva lo stato dei pulsanti nel localStorage
 export function saveButtonState(buttonId, state) {
@@ -29,6 +30,9 @@ export function updateUI(state) {
         maintenanceBtn.classList.toggle('on', maintenance);
         maintenanceBtn.querySelector('span').textContent = maintenance ? 'Fine manutenzione' : 'Manutenzione';
     }
+
+    // what the robot is doing (lock screen + status panel)
+    setRobotState(state.pipelineState);
 
     // Aggiorna stato power
     if (state.isPowered && !batteryMonitor.getPowerAlert()) {
@@ -97,7 +101,7 @@ function updateMainBtn(show){
     const mainBtn = document.getElementById('mainBtn');
 
     if (show == 'start_robot'){
-        mainBtn.innerHTML = '<i class="fas fa-circle-play"></i><span>Accendi robot</span>';        
+        mainBtn.innerHTML = '<i class="fas fa-circle-play"></i><span>Accendi Adriano</span>';        
         mainBtn.classList.remove('play');
         mainBtn.classList.remove('pause');
     }
@@ -144,7 +148,7 @@ export function updateBatteryGraphics(powerAlert, isCharging, isDocked, batteryL
     const dockingStation = document.getElementById('dockingStation');
     const dockingIcon = document.getElementById('dockingIcon');
 
-    batteryIcon.innerHTML = "Batteria ";        
+    batteryIcon.innerHTML = "";
 
     if (powerAlert) {
         batteryStatus.style.backgroundColor = UI_STATES.BATTERY_ALERT.color;
@@ -172,11 +176,16 @@ export function updateBatteryGraphics(powerAlert, isCharging, isDocked, batteryL
         }
     }
 
+    if (!powerAlert && batteryLevel > 0) {
+        batteryIcon.innerHTML += ` ${Math.round(batteryLevel)}%`;
+    }
+
     if (isCharging){
         batteryIcon.innerHTML += " <i class=\"fa fa-bolt blink\"></i>";
     }    
 
     dockingStation.style.display = (isDocked == true)?'block':'none';
+    setRobotState(undefined, isDocked == true);
 
 }
 

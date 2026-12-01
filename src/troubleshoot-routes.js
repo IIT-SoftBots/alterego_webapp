@@ -188,15 +188,15 @@ async function restartGroup(id) {
 
     // 1. Safety checks on fresh data
     const c = await runCheck();
-    if (!c.masterUp) return { ok: false, message: 'Il robot è spento. Accendilo con "Accendi robot".' };
-    if (c.pipelineState !== WORK_MODE) return { ok: false, message: 'Il robot non è al lavoro: in questo momento non si può riavviare niente.' };
+    if (!c.masterUp) return { ok: false, message: 'Adriano è spento. Accendilo con "Accendi Adriano".' };
+    if (c.pipelineState !== WORK_MODE) return { ok: false, message: 'Adriano non è al lavoro: in questo momento non si può riavviare niente.' };
     if (g.sharedWithTests && c.testRunning) return { ok: false, message: 'È in corso una prova tecnica: non si può riavviare questa funzione adesso.' };
     const st = groupStatus(id, c);
     if (st.up && !st.duplicate) return { ok: true, message: 'Questa funzione sta già funzionando.' };
     if (st.duplicate && !st.fixableDuplicate) return { ok: false, message: 'Questa funzione è avviata due volte in un modo che non posso sistemare da qui. Chiama il tecnico.' };
 
     const version = c.runningVersion || CONFIG_VERSION;
-    if (g.version && !version) return { ok: false, message: 'Non riesco a capire la versione del robot. Chiama il tecnico.' };
+    if (g.version && !version) return { ok: false, message: 'Non riesco a capire la versione di Adriano. Chiama il tecnico.' };
 
     // 2. Stop what is left of this function (old roslaunch + surviving nodes). Fixed names only.
     const files = [g.launch].concat(g.otherLaunches || []).map(function (f) { return f.replace('.launch', '[.]launch'); });
@@ -281,4 +281,10 @@ app.post('/api/restart/:id', async function (req, res) {
     }
 });
 
+};
+
+// Shared with activity-routes.js: same ROS environment and robot addresses
+module.exports.rosEnvVision = rosEnvVision;
+module.exports.ensureConfig = function () {
+    if (!configLoaded) { configLoaded = true; loadConfigFromMainWebapp(); }
 };
