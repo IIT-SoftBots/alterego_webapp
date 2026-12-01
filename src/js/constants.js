@@ -98,7 +98,7 @@ export let LAUNCH_COMMANDS = {
 const AUTONOMY_SRC = '~/adriano-trial-20261123/autonomy/src';
 export const AUTONOMY = {
     ENABLED: true,   // owner 2026-12-01: run the 30/11 autonomy package
-    WAVE: false,   // wave detector; needs frame_receiver.py on adriano-desktop TCP 8131 and the face_recognition frame patch
+    WAVE: true,    // owner 2026-12-01: on by default; wave detector; needs frame_receiver.py on adriano-desktop TCP 8131 and the face_recognition frame patch
     // /usr/bin first: the nodes use "#!/usr/bin/env python3" and need the system Python with rospy, not a conda one.
     ENV: `export PATH=/usr/bin:$PATH ROS_PACKAGE_PATH=${AUTONOMY_SRC}:$ROS_PACKAGE_PATH PYTHONPATH=${AUTONOMY_SRC}/adriano_autonomy/src:$PYTHONPATH`,
     // output="screen" nodes: their output goes to a file, not to the webapp's 32 MiB exec buffer (full = child killed).
