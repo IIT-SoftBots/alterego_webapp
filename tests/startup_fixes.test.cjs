@@ -478,36 +478,45 @@ async function testTourAutostart() {
     // Start: one "start" after WORK_MODE, then Pausa / Riprendi: one more.
     let state = { pipelineState: 0 };
     assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'a'), true);
+    await waitFor(() => auto(w.log).length === 2);
     assert.equal(starts(w.log), 1, 'Start: tour started once');
     assert.equal(state.startMode, 'tour');
     const order = w.log.order;
     assert.ok(order.indexOf('startup.complete') < order.indexOf('tour.autostart'), 'after WORK_MODE');
+    assert.equal(state.pipelineState, 3);
     assert.deepEqual(auto(w.log), ['dispatched', 'passed']);
     await w.wf.pauseProcedures(ws, state, R);
     state.pipelineState = 4;
     assert.equal(await w.wf.restartFromPauseProcedures(ws, state, R), true);
+    await waitFor(() => starts(w.log) === 2);
     assert.equal(starts(w.log), 2, 'Riprendi: tour started again');
 
     // Start Tour from Settings (robot off): its own start only, no second "start".
     w = await loadWorkflow({ present: up(), autonomy: true });
     assert.equal(await w.wf.startTour(ws, { pipelineState: 0 }, R, 'b'), true);
+    await new Promise(r => setTimeout(r, 50));
     assert.equal(starts(w.log), 1, 'Start Tour: one start');
     assert.deepEqual(auto(w.log), []);
 
     // Switch off; balance mode; tour already running; autonomy off.
     w = await loadWorkflow({ present: up(), autonomy: true, settings: { tourAutostart: false } });
     assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'c'), true);
+    await waitFor(() => auto(w.log).length > 0);
     assert.equal(starts(w.log), 0);
     assert.deepEqual(auto(w.log), ['skipped:switch_off']);
     w = await loadWorkflow({ present: up(), autonomy: true });
     assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'd', 'balance'), true);
+    await waitFor(() => auto(w.log).length > 0);
+    assert.deepEqual(auto(w.log), ['skipped:mode_balance']);
     assert.equal(starts(w.log), 0, 'balance: no tour');
     w = await loadWorkflow({ present: up(), autonomy: true, tourOut: { value: tourMsg({ state: 'DWELL' }) } });
     assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'e'), true);
+    await waitFor(() => auto(w.log).length > 0);
     assert.equal(starts(w.log), 0, 'tour already running: nothing');
     assert.deepEqual(auto(w.log), ['skipped:tour_DWELL']);
     w = await loadWorkflow({ present: up() });
     assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'f'), true);
+    await new Promise(r => setTimeout(r, 50));
     assert.equal(starts(w.log), 0);
     assert.deepEqual(auto(w.log), [], 'autonomy off: not even logged');
 }

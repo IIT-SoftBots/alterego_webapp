@@ -295,7 +295,9 @@ export function tourAutostartSkip(enabled, setting, state, tourStatus) {
     return null;
 }
 
+// Never throws (it runs detached). A Pausa or Home during its retries is safe: the node cancels its goal on shutdown.
 async function autoStartTour(ws, state, robotName, attemptId) {
+    try {
     const st = AUTONOMY.ENABLED ? await readTourStatus(robotName) : null;
     const skip = tourAutostartSkip(AUTONOMY.ENABLED, getSetting('tourAutostart'), state, st);
     if (skip) {
@@ -307,6 +309,10 @@ async function autoStartTour(ws, state, robotName, attemptId) {
     if (ok) setStartMode(ws, state, 'tour');
     logStartupEvent(attemptId, 'tour.autostart', { outcome: ok ? 'passed' : 'failed' });
     return ok;
+    } catch (error) {
+        logStartupEvent(attemptId, 'tour.autostart', { outcome: 'failed', detail: String(error && error.message).slice(0, 200) });
+        return false;
+    }
 }
 
 // --------------------- NAVIGAZIONE menu (direct targets, base PC) --------------------------------- //
@@ -917,8 +923,8 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
     updatePipelineState(ws, state, STATE.WORK_MODE);
     logStartupEvent(attemptId, 'startup.complete', { pipelineState: state.pipelineState });
 
-    // The Start already succeeded: a failed tour start is only logged.
-    if (autoTour) await autoStartTour(ws, state, robotName, attemptId);
+    // Not awaited: Pausa and Torna in base stay usable while "start" is refused (drive to Mostra1). Only logged.
+    if (autoTour) autoStartTour(ws, state, robotName, attemptId);
     return true;
     } finally {
         showLoading(false);
@@ -1002,8 +1008,8 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.WORK_MODE);
     logStartupEvent(attemptId, 'resume.complete', { pipelineState: state.pipelineState });
-    // Pausa killed the autonomy node: the relaunched tour is IDLE, so it runs again (switch on).
-    await autoStartTour(ws, state, robotName, attemptId);
+    // Pausa killed the autonomy node: the relaunched tour is IDLE, so it runs again (switch on). Not awaited.
+    autoStartTour(ws, state, robotName, attemptId);
     return true;
     } finally {
         showLoading(false);
