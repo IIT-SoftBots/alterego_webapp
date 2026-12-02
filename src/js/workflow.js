@@ -1162,9 +1162,26 @@ export async function robotHomeClick(ws, state, robotName, { sendDock = true, ba
 // saved state still said PAUSED, Riprendi launched speech and head with no master and spun for 2 minutes.
 // Master refused: nothing is launched, the state goes back to INIT (Avvia) and the operator is told. Unknown
 // (null: base booting, network) does not block: the procedure runs as before.
+// The check can take up to 6 s (isRosMasterUp timeout): the spinner goes up at once, so the operator sees that the tap
+// was taken and a second tap cannot start the same procedure twice (the overlay covers the buttons). Master up or
+// unknown: the spinner stays, the procedure keeps it and takes it down at its end. Refused: taken down here.
+// preflightRunning: a second check while one is running (another tap that got through) is refused as "busy".
+let preflightRunning = false;
 async function masterReadyOrReset(ws, state, attemptId, action) {
-    const up = await isRosMasterUp();
+    if (preflightRunning) {
+        logStartupEvent(attemptId, `${action}.busy`, { stage: 'ros_master', outcome: 'skipped', pipelineState: state.pipelineState });
+        return false;
+    }
+    preflightRunning = true;
+    showLoading(true);
+    let up;
+    try {
+        up = await isRosMasterUp();
+    } finally {
+        preflightRunning = false;
+    }
     if (up !== false) return true;
+    showLoading(false);
     logStartupEvent(attemptId, `${action}.blocked`, { stage: 'ros_master', outcome: 'failed', pipelineState: state.pipelineState });
     stopPowerMonitor();
     cancelTourStart();

@@ -841,6 +841,25 @@ async function testNoMasterBlocksResumePauseHome() {
         assert.ok(w.log.events.some(e => e.event === `${name}.blocked` && e.stage === 'ros_master'), `${name}: logged`);
         assert.ok(w.log.popups.includes('Adriano non è attivo'), `${name}: operator told`);
         assert.ok(sent.some(m => m.data && m.data.pipelineState === 0), `${name}: INIT sent to the server`);
+        const loading = w.log.order.filter(o => o.startsWith('loading:'));
+        assert.equal(loading[0], 'loading:true', `${name}: spinner up while the master is checked`);
+        assert.equal(loading[loading.length - 1], 'loading:false', `${name}: spinner down after the refusal`);
+    }
+    // A second tap while the check runs (up to 6 s) does not start a second procedure.
+    {
+        let answer;
+        const slow = new Promise(r => { answer = r; });
+        const w = await loadWorkflow({ present: new Set(), masterUp: slow, autonomy: true });
+        const state = { pipelineState: 3, startMode: 'full', isPowered: true, isRunning: true };
+        const ws = { send() {} };
+        const first = w.wf.pauseProcedures(ws, state, R);
+        assert.equal(await w.wf.pauseProcedures(ws, state, R), false, 'second tap: refused at once');
+        assert.ok(w.log.events.some(e => e.event === 'pause.busy'), 'second tap: logged as busy');
+        assert.equal(state.pipelineState, 3, 'second tap: state untouched');
+        answer(false);
+        assert.equal(await first, false, 'first tap: refused (master off)');
+        assert.equal(w.log.events.filter(e => e.event === 'pause.blocked').length, 1, 'one check, one reset');
+        assert.equal(w.log.calls.filter(c => c === 'master_check').length, 1, 'the master is asked once');
     }
     // Unknown (base booting, Wi-Fi): the resume runs as before.
     const present = new Set([TTS, STT]);
