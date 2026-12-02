@@ -209,7 +209,7 @@ async function restartGroup(id) {
 
     // 2. Stop what is left of this function (old roslaunch + surviving nodes). Fixed names only.
     const files = [g.launch].concat(g.otherLaunches || []).map(function (f) { return f.replace('.launch', '[.]launch'); });
-    const pattern = "'[r]oslaunch " + g.pkg + ' (' + files.join('|') + ")'";
+    const pattern = "'[r]oslaunch (--wait )?" + g.pkg + ' (' + files.join('|') + ")'";
     const alive = g.nodes.map(function (n) { return '/' + ROBOT_NAME + n; }).filter(function (n) { return c.nodes.indexOf(n) !== -1; });
     const env = g.host === 'base' ? rosEnvBase() : rosEnvVision();
     const stopCmd = env + '; pkill -INT -f ' + pattern + ' || true; sleep 3; ' +
@@ -218,7 +218,7 @@ async function restartGroup(id) {
     await sleep(2000);
 
     // 3. Start it again, detached, exactly like the main webapp does (same launch file)
-    const launchCmd = 'roslaunch ' + g.pkg + ' ' + g.launch + (g.version ? ' AlterEgoVersion:=' + version : '');
+    const launchCmd = 'roslaunch --wait ' + g.pkg + ' ' + g.launch + (g.version ? ' AlterEgoVersion:=' + version : '');
     const logName = 'troubleshoot-' + id + '.log';
     if (g.host === 'base') {
         await sshExec('mkdir -p /tmp/troubleshoot; setsid nohup bash -c \'' + rosEnvBase() + '; ' + launchCmd +

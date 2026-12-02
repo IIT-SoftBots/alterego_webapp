@@ -155,6 +155,25 @@ export async function checkNodeStatus(nodeName) {
     }
 }
 
+/**
+ * Is the ROS master on the base up? true / false / null (unknown: base booting, Wi-Fi blip, server busy).
+ * false only when the base answers and refuses port 11311 (robot-health.js, 2026-12-02).
+ */
+export async function isRosMasterUp(timeoutMs = 6000) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+        const response = await fetch('/api/ros-master', { signal: ctrl.signal });
+        if (!response.ok) return null;
+        const up = (await response.json()).up;
+        return up === true || up === false ? up : null;
+    } catch (error) {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /** Wait for exact ROS node names; missing nodes are returned on timeout. */
 export async function waitForNodes(nodeNames, timeoutMs = 15000) {
     let missing = [...nodeNames];

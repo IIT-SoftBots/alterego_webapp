@@ -7,7 +7,8 @@ const fs = require('fs');
 const os = require('os'); // Add os module to get system information
 
 // Importa WebSocket
-const { wss } = require('./js/websocket');
+const { wss, getPageState, resetToInit, setBootIds } = require('./js/websocket');
+const { setupRobotHealth } = require('./robot-health');
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -207,6 +208,17 @@ getNucIPs().then(async ips => {
 function startServer() {   
     const server = app.listen(port, host, () => {
         console.log(`Server running at http://${host}:${port}`);
+    });
+
+    // After the IPs are known: reboot / master checks that keep the saved state true (robot-health.js, 2026-12-02).
+    setupRobotHealth({
+        app,
+        getBaseIp: () => NUC_BASE_IP,
+        runOnBase,
+        getState: getPageState,
+        resetToInit,
+        setBootIds,
+        log: logStartupEntry
     });
     
     // Collegamento WebSocket al server HTTP

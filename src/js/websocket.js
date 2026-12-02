@@ -155,4 +155,26 @@ setInterval(() => {
     });
 }, 30000);
 
-module.exports = { wss, broadcastState, pageState };
+// robot-health.js (2026-12-02): the server corrects the saved state when the robot is not what it says.
+function getPageState() { return pageState; }
+
+function resetToInit(reason, popup) {
+    console.log(`🔄 Stato riportato a INIT (${reason})`);
+    pageState = {
+        ...pageState,
+        isPowered: false,
+        isRunning: false,
+        pipelineState: 0,
+        startFailed: false,
+        uiState: { ...pageState.uiState, activePopup: popup || null }
+    };
+    broadcastState();
+}
+
+function setBootIds(bootIds) {
+    pageState = { ...pageState, bootIds };
+    saveState();
+}
+
+// pageState is reassigned on every update: use getPageState() (the exported pageState is the first object only).
+module.exports = { wss, broadcastState, pageState, getPageState, resetToInit, setBootIds };

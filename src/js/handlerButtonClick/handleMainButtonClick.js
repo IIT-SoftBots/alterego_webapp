@@ -67,6 +67,9 @@ export async function handleMainButtonClick(ws, state, robotName) {
                 type: 'stateUpdate',
                 data: { isRunning: state.isRunning }
             }));
+            // Never fall through to the Start branch below: with no ROS master, Riprendi/Pausa put the state
+            // back to INIT (masterReadyOrReset) and the operator presses Avvia on purpose (2026-12-02).
+            return;
         }
         //print state
         console.log(state.pipelineState);
