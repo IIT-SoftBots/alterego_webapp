@@ -55,29 +55,33 @@ export function updateUI(state) {
     // Aggiorna stato dei pulsanti
     switch(state.pipelineState){
         case STATE.INIT:
-            mainBtn.disabled = false;        
+            mainBtn.disabled = !state.baseReady;
+            if (!state.baseReady) document.querySelector('#systemStatus + span').textContent = 'In attesa del computer base';
             secondBtn.disabled = false;        
             updateMainBtn('start_robot');
             updateSecondBtn('power_off');
             break;
-        case STATE.ACTIVATE_ROBOT:    
-            mainBtn.disabled = true;  
-            secondBtn.disabled = true;      
-            break;
+        case STATE.ACTIVATE_ROBOT:
         case STATE.STAND_UP:
-            mainBtn.disabled = true;
-            secondBtn.disabled = true;        
+            // Disabled while starting; Retry and Power Off after a failed start.
+            mainBtn.disabled = !state.startFailed;
+            secondBtn.disabled = !state.startFailed;
+            if (state.startFailed) {
+                mainBtn.innerHTML = '<i class="fas fa-rotate-right"></i><span>Riprova</span>';
+                updateSecondBtn('power_off');
+            }
             break;
         case STATE.WORK_MODE:
             mainBtn.disabled = false;
             secondBtn.disabled = false;        
             updateMainBtn('pause');
-            updateSecondBtn('home');
+            updateSecondBtn(state.startMode === 'static' || state.startMode === 'balance' ? 'power_off' : 'home');
             break;
         case STATE.PAUSED:
             mainBtn.disabled = false;        
             secondBtn.disabled = false;        
             updateMainBtn('play');
+            if (state.startMode === 'static' || state.startMode === 'balance') updateSecondBtn('power_off');
             break;
         case STATE.DOCKED:
             mainBtn.disabled = false;        
@@ -205,7 +209,7 @@ function handleVolumeChange (e) {
 async function getInitialVolume() {
     try {
         const command = "pactl list sinks | grep \"Volume:\" | head -n 1";
-        const volumeString = await sendLocalCommand(command);  
+        const volumeString = await sendLocalCommand(command, undefined, true);  // needs the output
         // Extract the percentage value (e.g. 75%)
         let pactlVolume = parseInt(volumeString.output.split('%')[0].split('/').pop().trim());
         // Limits to 150 and map on the slider
@@ -236,15 +240,6 @@ export async function setVolume() {
     }, 10000);      // Close after 10 seconds
 }
 
-// Funzione per l'azione Settings
-export function settingsAction() {
-    // Esempio di azione: mostra un messaggio
-    alert('Impostazioni: non ancora disponibili.');
-    
-    closeAdminMenu(); // Chiude il popup dopo l'azione
-}
-
-// Funzione per chiudere il popup
 export function closeAdminMenu() {
     document.getElementById('popupOverlay').style.display = 'none';
     document.getElementById('popup').style.display = 'none';

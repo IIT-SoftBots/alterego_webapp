@@ -89,6 +89,75 @@ export let LAUNCH_COMMANDS = {
     }
 };
 
+// Autonomy (adriano_autonomy, VISION PC): proactivity, the autonomy tour, visitor distance, wave detector.
+// OFF by default. Set ENABLED (and WAVE) to true only with the owner's permission: the node can speak and,
+// after "start" on /<robot>/tour/command, drive. The package is not in the vision catkin workspace: ENV points at the
+// trial copy, which must hold the 2026-11-30 autonomy.launch (it declares every argument in ARGS; roslaunch
+// refuses an undeclared one).
+// With ENABLED true the Settings "Start Tour" sends "start" to this tour; the old alterego_interaction tour never starts.
+// Gesture manager (2026-12-01): at Start, the base runs gesture_control handover.launch (breath + handshake + JSON
+// gestures such as the autonomy greeting wave WAVE_ELBOW_RIGHT_ONCE) INSTEAD of play_breath.launch (breath + handshake
+// only). Never both: two writers on the arms. Workspace built on the base from gesture_control branch
+// wave-accel-20261130 (e203c23). false = the production play_breath.launch as before (rollback).
+export const GESTURE_MANAGER = {
+    ENABLED: true,
+    WS: '~/adriano-trial-20261130/wave-accel-ws',
+    // = handover-20261123b/handover.launch, renamed: troubleshoot-routes.js reads a running handover.launch as a test.
+    LAUNCH: '~/adriano-trial-20261130/gesture_manager.launch',
+};
+// 2026-12-01: speaker bearing from the 4 raw ReSpeaker channels (raw_doa.py beside the STT node). It only publishes
+// /robot_adriano/sound_direction/{utterance,wake}; nothing turns yet. false = the STT exactly as before (rollback).
+export const SOUND_DIRECTION = { ENABLED: false };
+// 2026-12-01, owner: "Spontaneous head motions ... do them". Settings > Movimento "Movimenti spontanei della testa"
+// (headIdle, default ON, with headMotion ON, not in the static mode): Start and Riprendi run the 23/11 head controller
+// INSTEAD of face_tracking.launch: face_recognition.launch, the arbiter + lease stub on the base (the only writer of
+// head/head_pos), head_attention (follows the closest face) + head_motion.py --serve on the vision, and the idle looks /
+// sorry (autonomy node in the full mode, else head_behaviour_node.py). SCRIPT is on both NUCs (adriano_autonomy
+// deployment/field-20261117/tools/head_stack.sh). Pausa / Home: "stop" (head to the centre, every node off).
+export const HEAD_STACK = {
+    SCRIPT: '~/adriano-trial-20261118/head_stack.sh',
+    NODES: ['/head_command_arbiter', '/head_attention'],   // under /<robot>
+};
+const AUTONOMY_SRC = '~/adriano-trial-20261123/autonomy/src';
+export const AUTONOMY = {
+    ENABLED: true,   // owner 2026-12-01: run the 30/11 autonomy package
+    WAVE: true,    // owner 2026-12-01: on by default; wave detector; needs frame_receiver.py on adriano-desktop TCP 8131 and the face_recognition frame patch
+    // /usr/bin first: the nodes use "#!/usr/bin/env python3" and need the system Python with rospy, not a conda one.
+    ENV: `export PATH=/usr/bin:$PATH ROS_PACKAGE_PATH=${AUTONOMY_SRC}:$ROS_PACKAGE_PATH PYTHONPATH=${AUTONOMY_SRC}/adriano_autonomy/src:$PYTHONPATH`,
+    // output="screen" nodes: their output goes to a file, not to the webapp's 32 MiB exec buffer (full = child killed).
+    LOG: '~/.ros/log/webapp_launch',
+    // The values of launch/onsite_20261130.launch (RAG proxy 3337, context intents, lidar visitor range), except:
+    // enable_base_follow false (it drives cmd_vel; owner: keep off). enable_social_events is added from WAVE;
+    // enable_head_sorry / enable_head_idle_looks from the head controller (HEAD_STACK), see startAutonomy.
+    ARGS: 'proactivity_url:=http://10.70.114.3:3337/proxy/proactivity enable_engagement:=true ' +
+          'proactivity_response_field:=answer proactivity_language_uppercase:=true ' +
+          'proactivity_context_intent:=true enable_visitor_range:=true handshake_distance_m:=1.5 ' +
+          'enable_tour:=true engage_idle_s:=4.0 tour_engage_while_moving:=true tour_ask_way:=true ' +
+          'tour_ask_way_scan:=true proactivity_languages:=it,en,es regreet:=true reply_window_s:=15.0 ' +
+          'cooldown_s:=15.0 enable_base_follow:=false ' +
+          'social_camera_frame:=zed_left_672x376 tour_go_home:=true enable_say_tired:=true ' +
+          'say_tired_url:=http://10.70.114.3:3337/proxy/text',
+    FRAME_HOST: '10.70.114.3',
+    FRAME_PORT: 8131,
+    NODE: '/adriano_autonomy',
+    DETECTOR: '/social_gesture_detector',   // under /<robot>
+    TOUR_TOPIC: '/tour/command',            // under /<robot> (tour.py: base + "tour/command"), std_msgs/String
+    TOUR_STATUS: '/tour/status',            // under /<robot>, latched JSON {"state": ...}
+};
+
+// Navigazione menu: the names nav2points accepts on target_location. nav2points looks them up in
+// alterego_navigation config/adriano_config/points/points.yaml + keypoints.yaml (branch
+// fix/nav2points-localization-obstacles-20261130): only DockStation and Mostra1 exist there today.
+// Mostra2-4 exist only inside the autonomy tour (tour.py); add a name here only after it is in points.yaml,
+// otherwise nav2points ignores it silently.
+export const NAVIGATION_TARGETS = ['Mostra1', 'DockStation'];
+// "Sono a ..." (manual relocalization): the same poses as points.yaml (position x, y; orientation z, w), which
+// nav2points also publishes on /initialpose. check_commands.mjs compares them with points.yaml.
+export const NAVIGATION_POSES = {
+    Mostra1: { x: 3.16955267863259, y: -3.4008164258714526, qz: -0.4194101132105157, qw: 0.9077968698650279 },
+    DockStation: { x: 0.5, y: 0.2, qz: 0.9996061873276811, qw: 0.02 }
+};
+
 // Function to update all launch commands with the current AlterEgoVersion
 export function updateLaunchCommands() {
     // Core Nodes
@@ -106,22 +175,38 @@ export function updateLaunchCommands() {
     
     // Questi comandi non hanno bisogno del parametro AlterEgoVersion
     LAUNCH_COMMANDS.FACE_RECOGNITION = 'roslaunch alterego_face_recognition face_recognition.launch';
-    LAUNCH_COMMANDS.FACE_TRACKING = 'roslaunch alterego_face_tracking face_tracking.launch';
+    // Long launches write to a file: exec() buffers all stdout and kills the child at maxBuffer
+    // (17 TTS kills since 1 Nov 2026). No single quotes here: executeLocal wraps in bash -c '...'.
+    const toLaunchLog = (name, cmd) => 'mkdir -p ~/.ros/log/webapp_launch && ' +
+        '(find ~/.ros/log/webapp_launch -name "*.log" -mtime +14 -delete || true) && ' +
+        cmd + ' >> ~/.ros/log/webapp_launch/' + name + '_$(date +%F_%H%M%S).log 2>&1';
+    LAUNCH_COMMANDS.FACE_TRACKING = toLaunchLog('face_tracking', 'roslaunch alterego_face_tracking face_tracking.launch');
+    // face_recognition alone (= the second node of face_tracking.launch), for the head controller (HEAD_STACK)
+    LAUNCH_COMMANDS.FACE_RECOGNITION_LOG = toLaunchLog('face_recognition', 'roslaunch alterego_face_recognition face_recognition.launch');
     LAUNCH_COMMANDS.STT = 'roslaunch alterego_conversation speech2text.launch 2>/dev/null';
-    LAUNCH_COMMANDS.STT2 = 'roslaunch alterego_conversation speech2text_multilang.launch 2>/dev/null';
-    LAUNCH_COMMANDS.TTS = 'roslaunch alterego_text2speech text2speech_prefetch.launch';
+    // The autonomy node speaks only after the STT node's bridge answers (bridge_ready); the bridge is off without this variable.
+    LAUNCH_COMMANDS.STT2 = toLaunchLog('stt', (AUTONOMY.ENABLED ? 'ADRIANO_AUTONOMY_BRIDGE=1 ' : '') + (SOUND_DIRECTION.ENABLED ? 'ADRIANO_RAW_DOA=1 ' : '') + 'roslaunch alterego_conversation speech2text_multilang.launch');
+    LAUNCH_COMMANDS.TTS = toLaunchLog('tts', 'roslaunch alterego_text2speech text2speech_prefetch.launch');
     LAUNCH_COMMANDS.SET_VOLUME_FIX = '/home/alterego-vision/AlterEGO_Adriano/set_volume_at_startup.sh';
     LAUNCH_COMMANDS.KILL_SPEECH = './home/alterego-vision/kill_speech.sh; /home/alterego-vision/kill_speech.sh; rosnode kill /robot_adriano/speech2text /robot_adriano/text2speech';
     LAUNCH_COMMANDS.NAVIGATION = "roslaunch alterego_navigation 'autonomous_nav new.launch'";   // John's map tempio_laser1 (2026-11-23)
     LAUNCH_COMMANDS.SAY_TIRED = 'roslaunch alterego_say_tired say_tired.launch';
     LAUNCH_COMMANDS.SAY_MOVE_OVER = 'roslaunch alterego_adjust_docking say_move_over.launch';
-    LAUNCH_COMMANDS.BREATH = 'roslaunch alterego_rosbags_play play_breath.launch';
+    LAUNCH_COMMANDS.BREATH = GESTURE_MANAGER.ENABLED
+        ? toLaunchLog('gesture_manager', `source ${GESTURE_MANAGER.WS}/devel/setup.bash && roslaunch ${GESTURE_MANAGER.LAUNCH}`)
+        : 'roslaunch alterego_rosbags_play play_breath.launch';
+    // Tour (alterego_interaction on the vision PC): navigation server first, then the tour state machine.
+    LAUNCH_COMMANDS.TOUR_NAVIGATION = toLaunchLog('tour_navigation', 'roslaunch alterego_interaction navigation.launch');
+    LAUNCH_COMMANDS.TOUR_STATE_MACHINE = toLaunchLog('tour_state_machine', 'roslaunch alterego_interaction state_machine.launch');
+    LAUNCH_COMMANDS.TOUR_NODES = ['/obstacle_manager', '/navigation_server', '/top_level_state_machine_node'];
     
     // Additional constants
     LAUNCH_COMMANDS.TARGET_LOC = 'Mostra1';
     LAUNCH_COMMANDS.DOCK_STATION = 'DockStation';    
     LAUNCH_COMMANDS.ADJUST_DOCKING = '/adjust_docking';
-    LAUNCH_COMMANDS.STOP_BREATH = '/rosbag_play';
+    // Both gesture_manager.launch nodes are required="true": killing one ends the launch; both are named for clarity.
+    LAUNCH_COMMANDS.BREATH_NODE = GESTURE_MANAGER.ENABLED ? '/bag_gesture_manager_node' : '/rosbag_play';   // Start's check
+    LAUNCH_COMMANDS.STOP_BREATH = GESTURE_MANAGER.ENABLED ? '/bag_gesture_manager_node /robot_adriano/gesture_manager_node' : '/rosbag_play';
     
     // Stop Body Movement Nodes
     LAUNCH_COMMANDS.STOP_PILOT = {

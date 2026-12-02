@@ -60,7 +60,7 @@ async function choose() {
 }
 
 export function initNavigation() {
-    const btn = document.getElementById('navBtn');
+    const btn = document.getElementById('navQuickBtn');   // navBtn is the Menu tecnico button (full Navigazione panel)
     if (btn) btn.addEventListener('click', choose);
     // "Controlla" and "Navigazione" on one line, shrinking if the screen is narrow
     const fit = () => fitOneLine(document, '.panel-actions .debug-button span', 13);

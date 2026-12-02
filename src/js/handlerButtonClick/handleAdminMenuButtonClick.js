@@ -1,6 +1,15 @@
 import { sendCommand, showSyncedPopup, stopBatteryCheck } from '../api.js';
 import { LAUNCH_COMMANDS } from '../constants.js';
 import { openPopup } from '../utils.js';
+import { logStartupEvent } from '../startupLog.js';
+
+// Screen lock: relock RELOCK_MS after the LAST touch (was: 30 s after the unlock, also in the middle of a pause or
+// a popup; owner 2026-12-01 "screen unlock was required twice"). Never relock while the spinner or a popup shows.
+const RELOCK_MS = 30000;
+const busyOnScreen = () => {
+    const loading = document.getElementById('loadingOverlay');
+    return !!((loading && loading.style.display === 'flex') || document.querySelector('.swal2-popup.swal2-show'));
+};
 
 export function clickMonitorClose(monitor, unlockMonitor){
     
@@ -77,6 +86,19 @@ export class UnlockClickMonitor {
         // Aggiungi event listener per i click
         this.unlockElement.addEventListener('click', this.handleClick.bind(this));
         this.unlockElement.style.display = 'block';
+        logStartupEvent('ui', 'ui.locked', { outcome: 'page_load' });   // every reload (kiosk restart) locks again
+        // Any touch while unlocked restarts the relock timer (capture: also touches on buttons that stop propagation).
+        document.addEventListener('pointerdown', () => { if (this.relockTimer) this.armRelock(); }, true);
+    }
+
+    armRelock() {
+        clearTimeout(this.relockTimer);
+        this.relockTimer = setTimeout(() => {
+            if (busyOnScreen()) { this.armRelock(); return; }
+            this.relockTimer = null;
+            this.unlockElement.style.display = 'block';
+            logStartupEvent('ui', 'ui.relock', { outcome: 'idle' });
+        }, RELOCK_MS);
     }
 
     setLocked(val){
@@ -110,10 +132,9 @@ export class UnlockClickMonitor {
             
             if (!warnAnsw) return false;
 
-           this.unlockElement.style.display = 'none';
-           setTimeout(() => {
-                this.unlockElement.style.display = 'block';
-            }, 30000);      // Lock again after 30 seconds
+            this.unlockElement.style.display = 'none';
+            logStartupEvent('ui', 'ui.unlock', { outcome: 'confirmed' });
+            this.armRelock();
         }
     }
 

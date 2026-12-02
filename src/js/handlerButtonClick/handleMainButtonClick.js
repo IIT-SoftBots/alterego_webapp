@@ -1,8 +1,10 @@
-import { pingRemoteComputer, showSyncedPopup} from '../api.js';
+import { isBaseReady, showSyncedPopup} from '../api.js';
 import { STATE } from '../constants.js';
 import { updateUI } from '../utils.js';
-import { robotPowerOnClick, pauseProcedures, restartFromPauseProcedures, endChargeProcedures } from '../workflow.js';
+import { robotPowerOnClick, pauseProcedures, restartFromPauseProcedures, endChargeProcedures, startTour } from '../workflow.js';
 import { logStartupEvent, newStartupAttemptId } from '../startupLog.js';
+
+let mainButtonBusy = false;
 
 /**
  * Gestisce il click sul pulsante di accensione
@@ -11,6 +13,11 @@ import { logStartupEvent, newStartupAttemptId } from '../startupLog.js';
 export async function handleMainButtonClick(ws, state, robotName) {
 
     const attemptId = newStartupAttemptId();
+    if (mainButtonBusy) {
+        logStartupEvent(attemptId, 'button.ignored', { outcome: 'busy', pipelineState: state.pipelineState });
+        return false;
+    }
+    mainButtonBusy = true;
     let handled = false;
     const mainBtn = document.getElementById('mainBtn');
     mainBtn.disabled = true;
@@ -18,7 +25,8 @@ export async function handleMainButtonClick(ws, state, robotName) {
 
     try {
         // Verifica connessione al computer base
-        const isRemoteComputerOnline = await pingRemoteComputer();
+        state.baseReady = await isBaseReady();
+        const isRemoteComputerOnline = state.baseReady;
         logStartupEvent(attemptId, 'button.base_ping', { outcome: isRemoteComputerOnline ? 'ok' : 'failed' });
         if (!isRemoteComputerOnline) {
             // Mostra errore se non connesso
@@ -45,14 +53,13 @@ export async function handleMainButtonClick(ws, state, robotName) {
             // The system is already active --> Play / Pause
 
             if (state.pipelineState == STATE.WORK_MODE){
-                // Clicked to Pause
-                pauseProcedures(ws, state, robotName);
-                state.isRunning = false;
+                // Clicked to Pause. Awaited: the button stays busy and the spinner stays until the nodes are gone.
+                // false = the pause did not complete: the robot stays in WORK_MODE (press Pausa again).
+                state.isRunning = !(await pauseProcedures(ws, state, robotName));
             }
             else {
                 // Clicked to Play
-                restartFromPauseProcedures(ws, state, robotName);
-                state.isRunning = true;
+                state.isRunning = await restartFromPauseProcedures(ws, state, robotName);
             }                    
             
             // Notify new state
@@ -66,7 +73,8 @@ export async function handleMainButtonClick(ws, state, robotName) {
 
         if (state.pipelineState == STATE.INIT ||
             state.pipelineState == STATE.DOCKED ||
-            state.pipelineState == STATE.RECOVERY_FROM_EMERGENCY){
+            state.pipelineState == STATE.RECOVERY_FROM_EMERGENCY ||
+            state.startFailed){
             handled = true;
             
             // First popup - Global warning
@@ -88,13 +96,6 @@ export async function handleMainButtonClick(ws, state, robotName) {
             }
             else {
                 // Clicked to Start Robot
-                robotPowerOnClick(ws, state, robotName, attemptId)
-                    .then(result => logStartupEvent(attemptId, 'button.start_settled', {
-                        outcome: result ? 'success' : 'failed', pipelineState: state.pipelineState
-                    }))
-                    .catch(error => logStartupEvent(attemptId, 'button.start_settled', {
-                        outcome: 'exception', pipelineState: state.pipelineState, detail: error.message
-                    }));
                 logStartupEvent(attemptId, 'button.start_dispatched', { pipelineState: state.pipelineState });
                 state.isPowered = true;
 
@@ -103,6 +104,18 @@ export async function handleMainButtonClick(ws, state, robotName) {
                     type: 'stateUpdate',
                     data: { isPowered: state.isPowered }
                 }));
+                const started = await robotPowerOnClick(ws, state, robotName, attemptId);
+                logStartupEvent(attemptId, 'button.start_settled', {
+                    outcome: started ? 'success' : 'failed', pipelineState: state.pipelineState
+                });
+                if (!started) {
+                    await showSyncedPopup(ws, {
+                        title: 'Startup incomplete',
+                        text: 'Robot startup did not finish. Keep the robot supported and use the supervised recovery procedure.',
+                        icon: 'error'
+                    });
+                    return false;
+                }
             }            
         }
         if (!handled) {
@@ -123,10 +136,57 @@ export async function handleMainButtonClick(ws, state, robotName) {
         }));
     }
     finally {
-
+        mainButtonBusy = false;
         updateUI(state);
-        
-        mainBtn.disabled = false;
-        logStartupEvent(attemptId, 'button.reenabled', { pipelineState: state.pipelineState, isPowered: state.isPowered });
+        logStartupEvent(attemptId, 'button.settled', { pipelineState: state.pipelineState, isPowered: state.isPowered });
+    }
+}
+
+const START_MODES = {
+    static: { title: 'Start without motion', text: 'Starts ROS, face tracking and speech only. No wheels, no body activation, no head motion. Continue?' },
+    balance: { title: 'Start balance only', text: 'The robot moves back from the dock, stands up and balances. No navigation. Continue?' },
+    tour: { title: 'Start Tour', text: 'The robot will drive the tour autonomously. Keep the area clear. Continue?' }
+};
+
+// Start buttons on the Settings page. Same guards as Start: one action at a time, base reachable, confirm.
+export async function handleStartMode(ws, state, robotName, mode) {
+    const attemptId = newStartupAttemptId();
+    if (mainButtonBusy) {
+        logStartupEvent(attemptId, 'button.ignored', { outcome: 'busy', detail: `mode=${mode}` });
+        return false;
+    }
+    const tourOnly = mode === 'tour' && state.pipelineState == STATE.WORK_MODE;
+    const startable = state.pipelineState == STATE.INIT || state.pipelineState == STATE.DOCKED ||
+        state.pipelineState == STATE.RECOVERY_FROM_EMERGENCY || state.startFailed;
+    if (!tourOnly && !startable) {
+        await showSyncedPopup(ws, { title: START_MODES[mode].title, text: 'Not available now: power off or finish the current start first.', icon: 'info' });
+        return false;
+    }
+    mainButtonBusy = true;
+    try {
+        state.baseReady = await isBaseReady();
+        if (!state.baseReady) {
+            await showSyncedPopup(ws, { title: 'ERROR', text: 'Base computer not connected', icon: 'error' });
+            return false;
+        }
+        const ok = await showSyncedPopup(ws, {
+            title: START_MODES[mode].title, text: START_MODES[mode].text, icon: 'warning',
+            showCancelButton: true, allowOutsideClick: false, allowEscapeKey: false, confirmButtonText: 'OK'
+        });
+        logStartupEvent(attemptId, 'button.confirm', { outcome: ok ? 'accepted' : 'cancelled', detail: `mode=${mode}` });
+        if (!ok) return false;
+        if (!tourOnly) {
+            state.isPowered = true;
+            ws.send(JSON.stringify({ type: 'stateUpdate', data: { isPowered: true } }));
+        }
+        const started = mode === 'tour' ? await startTour(ws, state, robotName, attemptId)
+            : await robotPowerOnClick(ws, state, robotName, attemptId, mode);
+        if (!started) {
+            await showSyncedPopup(ws, { title: 'Startup incomplete', text: `${START_MODES[mode].title} did not finish. See Settings > Generale > Startup log.`, icon: 'error' });
+        }
+        return started;
+    } finally {
+        mainButtonBusy = false;
+        updateUI(state);
     }
 }

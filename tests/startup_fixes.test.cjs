@@ -1,0 +1,846 @@
+const assert = require('node:assert/strict');
+const { loadModule } = require('./vm_loader.cjs');
+
+const R = 'robot_adriano';
+const TTS = `/${R}/text2speech`, STT = `/${R}/speech2text`;
+
+// Fake ROS graph: `present` holds running nodes; relaunching a launch may add its node.
+// Any other command name (also nested, e.g. STOP_PILOT.R_CTRL) reads as its own path.
+function anyCommand(name, known = {}) {
+    return new Proxy(known, { get: (t, k) => k === Symbol.toPrimitive ? () => name
+        : (k in t ? t[k] : anyCommand(`${name}.${String(k)}`)) });
+}
+
+const EVENT_RE = /^([a-z]+\.)?[a-z_]{2,40}$/;  // server whitelist in src/webapp.js
+
+async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' }, stuck = new Set(),
+    waitReply = () => 'data: "{\\"state\\": \\"NAVIGATING\\"}"' }) {
+    const log = { launches: [], events: [], popups: [], order: [], commands: [], calls: [] };
+    // headIdle false: the tests written before the head controller keep face_tracking.launch (testHeadStack covers ON).
+    const cfg = { autoShutdownOnDock: true, headMotion: true, headIdle: false, gestures: true, ...settings };
+    let ids = 0;
+    const waitForNodes = async (nodes) => {
+        const missing = nodes.filter(n => !present.has(n));
+        return { ready: missing.length === 0, missing };
+    };
+    // rosnode kill removes the named nodes (except the stuck ones), like the real graph.
+    const kills = cmd => { for (const m of cmd.matchAll(/rosnode kill ([^;&]+)/g)) {
+        for (const n of m[1].trim().split(/\s+/)) if (!stuck.has(n)) present.delete(n); } };
+    const waitForNodesGone = async (nodes, pattern) => {
+        log.order.push('gone_check'); log.goneChecks = (log.goneChecks || []).concat([pattern]);
+        const alive = nodes.filter(n => present.has(n));
+        return { gone: alive.length === 0, alive };
+    };
+    const never = new Promise(() => {});
+    const wf = await loadModule('workflow.js', {
+        './api.js': {
+            sendCommand: async (cmd) => { log.commands.push(cmd); log.order.push(cmd); kills(cmd); return true; },
+            sendLocalCommand: (cmd, _s, wait) => { log.launches.push(cmd); log.order.push(cmd); kills(cmd); onLaunch(cmd);
+                if (!wait) return never;
+                // Like the shell: the old retry loop exits 1 unless the tour runs; waitReply plays tour/status.
+                const output = waitReply(cmd);
+                return Promise.resolve({ success: /NAVIGATING|DWELL|RETRY/.test(output), output }); },
+            getRobotName: async () => R, initializeIMU: async () => { log.calls.push('imu'); return true; },
+            handleDockingMovement: async () => { log.calls.push('docking'); return true; },
+            initializeSystem: async () => { log.calls.push('system'); return true; },
+            waitForPowerAlertTrigger: async () => true,
+            showSyncedPopup: async (_ws, p) => { log.popups.push(p.title); return true; },
+            targetReachedCheck: async () => true, checkNodeStatus: async () => true,
+            pingRemoteComputer: async () => true, waitForNodes, waitForNodesGone
+        },
+        './batterymonitor.js': { batteryMonitor: {
+            updateFSMState() {}, timerIsSet: () => false, getState: () => 0,
+            checkNeedChargeTrigger: () => false, getNeedCharge: () => false, getPowerAlert: () => true,
+            setShouldAutoRestart(v) { log.autoRestart = v; },
+            getBatteryLevel: () => 50, getReadingAgeMs: () => null, getIsCharging: () => false, getIsDocked: () => false,
+            ...battery
+        } },
+        './constants.js': {
+            ROS_COMMANDS: { SETUP: 'base', SETUP_LOCAL: 'local', CLEAR_LOG: 'clear' },
+            LAUNCH_COMMANDS: anyCommand('', { KILL_SPEECH: `kill_speech; rosnode kill ${STT} ${TTS}`, TTS: 'launch_tts', STT2: 'launch_stt', FACE_TRACKING: 'launch_face',
+                BREATH: 'launch_breath', SAY_TIRED: 'launch_say_tired', NAVIGATION: 'launch_nav', ROSCORE: 'launch_roscore',
+                TOUR_NAVIGATION: 'launch_tour_nav', TOUR_STATE_MACHINE: 'launch_tour_sm',
+                TOUR_NODES: ['/obstacle_manager', '/navigation_server', '/top_level_state_machine_node'] }),
+            HEAD_STACK: { SCRIPT: 'HS', NODES: ['/head_command_arbiter', '/head_attention'] },
+            STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3, PAUSED: 4 },
+            AUTONOMY: { ENABLED: autonomy, WAVE: false, ENV: 'autoenv', LOG: 'log', ARGS: 'args', NODE: '/adriano_autonomy',
+                DETECTOR: '/social_gesture_detector', TOUR_TOPIC: '/tour/command', TOUR_STATUS: '/tour/status',
+                FRAME_HOST: 'h', FRAME_PORT: 1 },
+            NAVIGATION_TARGETS: ['Mostra1', 'DockStation'],
+            NAVIGATION_POSES: { Mostra1: { x: 3.1, y: -3.4, qz: -0.4, qw: 0.9 }, DockStation: { x: 0.5, y: 0.2, qz: 0.99, qw: 0.02 } }
+        },
+        './utils.js': { showLoading(v) { log.order.push(`loading:${v}`); }, updateUI() {} },
+        './settings.js': { loadSettings: async () => cfg, getSetting: k => cfg[k] },
+        './startupLog.js': {
+            logStartupEvent: (id, event, f) => {
+                assert.match(event, EVENT_RE, `event name ${event} must pass the server whitelist`);
+                log.events.push({ id, event, ...f }); log.order.push(event);
+            },
+            newStartupAttemptId: () => `attempt-${++ids}`
+        }
+    }, {
+        // Collapse the owner's fixed sleeps so tests run fast.
+        setTimeout: (fn) => setTimeout(fn, 0), setInterval: () => 0, clearInterval() {},
+        fetch: async () => ({ ok: true, json: async () => ({ output: tourOut.value }) }), updateUI() {}
+    });
+    return { wf, log, cfg };
+}
+
+// Launches bring their node back (the default fake keeps the graph as given).
+const relaunching = present => c => {
+    if (/launch_tts/.test(c)) present.add(TTS);
+    if (/launch_stt/.test(c)) present.add(STT);
+    if (/autonomy\.launch/.test(c)) present.add('/adriano_autonomy');
+};
+
+// Pausa (owner 2026-12-01: the STT beeped after the screen showed the pause). Speech is stopped first, and PAUSED,
+// pause.complete and the end of the spinner come only after the nodes are gone. A node that stays: pause.failed.
+async function testPauseLifecycle() {
+    const AUTO = '/adriano_autonomy', DET = `/${R}/social_gesture_detector`;
+    let present = new Set([TTS, STT, AUTO, DET, '/rosout']);
+    let w = await loadWorkflow({ present, autonomy: true });
+    let state = { pipelineState: 3, startMode: 'full' };
+    const states = [];
+    const ws = { send: m => { const d = JSON.parse(m).data; if (d && 'pipelineState' in d) states.push(d.pipelineState); } };
+    assert.equal(await w.wf.pauseProcedures(ws, state, R), true);
+    assert.match(w.log.launches[0], /^local && export ROBOT_NAME=robot_adriano && kill_speech; rosnode kill .*speech2text/,
+        'the speech kill is the first command of the pause');
+    const o = w.log.order;
+    const i = re => o.findIndex(x => re.test(x));
+    assert.ok(i(/kill_speech/) < i(/data: stop/), 'speech before the tour stop');
+    assert.equal(o[0], 'pause.begin');
+    assert.ok(i(/^gone_check$/) > i(/data: stop/), 'the check runs after the kills');
+    assert.ok(i(/^pause\.complete$/) > i(/^gone_check$/), 'pause.complete after the check');
+    assert.ok(i(/^loading:false$/) > i(/^pause\.complete$/), 'the spinner stays until the pause is complete');
+    assert.deepEqual(states, [4]);
+    assert.equal(state.pipelineState, 4);
+    for (const n of [TTS, STT, AUTO, DET]) assert.ok(!present.has(n), `${n} gone`);
+    for (const p of w.log.goneChecks) for (const word of p.split('|')) assert.match(word, /^(\S*)\[[a-z]\]/, `bracketed pattern: ${word}`);
+
+    // speech2text ignores the kill: one more kill, then pause.failed, still WORK_MODE, popup, spinner off.
+    present = new Set([TTS, STT, AUTO, '/rosout']);
+    w = await loadWorkflow({ present, autonomy: true, stuck: new Set([STT]) });
+    state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await w.wf.pauseProcedures({ send() {} }, state, R), false);
+    assert.equal(state.pipelineState, 3, 'not paused');
+    assert.equal(w.log.launches.filter(c => /kill_speech/.test(c)).length, 2, 'one second kill');
+    assert.ok(w.log.events.some(e => e.event === 'pause.check' && e.outcome === 'retry'));
+    const failed = w.log.events.find(e => e.event === 'pause.failed');
+    assert.ok(failed && failed.detail.includes(STT), 'pause.failed names the node');
+    assert.ok(!w.log.events.some(e => e.event === 'pause.complete'));
+    assert.deepEqual(w.log.popups, ['Pausa non completata']);
+    assert.equal(w.log.order[w.log.order.length - 1], 'loading:false');
+
+    // Autonomy off: only the speech nodes are awaited.
+    present = new Set([TTS, STT, '/rosout']);
+    w = await loadWorkflow({ present });
+    assert.equal(await w.wf.pauseProcedures({ send() {} }, { pipelineState: 3, startMode: 'full' }, R), true);
+}
+
+// Riprendi: the spinner stays until the autonomy node runs; a missing node is logged and shown, not fatal.
+async function testResumeWaitsForAutonomy() {
+    const present = new Set(['/rosout']);
+    let w = await loadWorkflow({ present, autonomy: true, onLaunch: relaunching(present) });
+    let state = { pipelineState: 4, startMode: 'full' };
+    assert.equal(await w.wf.restartFromPauseProcedures({ send() {} }, state, R), true);
+    const o = w.log.order;
+    assert.ok(o.indexOf('resume.check') > o.findIndex(c => /autonomy\.launch/.test(c)));
+    assert.ok(o.indexOf('resume.check') < o.indexOf('resume.complete'));
+    assert.ok(w.log.events.some(e => e.event === 'resume.check' && e.outcome === 'passed'));
+    const p2 = new Set(['/rosout']);
+    w = await loadWorkflow({ present: p2, autonomy: true, onLaunch: c => { if (!/autonomy\.launch/.test(c)) relaunching(p2)(c); } });
+    state = { pipelineState: 4, startMode: 'full' };
+    assert.equal(await w.wf.restartFromPauseProcedures({ send() {} }, state, R), true);
+    assert.ok(w.log.events.some(e => e.event === 'resume.check' && e.outcome === 'failed' && e.detail === '/adriano_autonomy'));
+    assert.deepEqual(w.log.popups, ['Autonomia non partita']);
+}
+
+async function testBothPresent() {
+    const { wf, log } = await loadWorkflow({ present: new Set([TTS, STT]) });
+    assert.equal(await wf.ensureSpeechReady(R, 'a'), true);
+    assert.equal(log.launches.length, 0, 'no relaunch when both nodes run');
+}
+
+async function testRelaunchOnlyMissing() {
+    const present = new Set([TTS]);
+    // The launch promise never resolves: ensureSpeechReady must not await it.
+    const { wf, log } = await loadWorkflow({ present, onLaunch: c => { if (c.includes('launch_stt')) present.add(STT); } });
+    assert.equal(await wf.ensureSpeechReady(R, 'a'), true);
+    assert.equal(log.launches.length, 1);
+    assert.match(log.launches[0], /launch_stt$/);
+}
+
+async function testStillMissingBlocksWorkMode() {
+    const { wf, log } = await loadWorkflow({ present: new Set([TTS, '/rosout', `/${R}/move_base`, `/${R}/navigation`]) });
+    assert.equal(await wf.ensureSpeechReady(R, 'a'), false);
+    const states = [];
+    const state = { pipelineState: 0, isPowered: true };
+    const ws = { send: (m) => { const d = JSON.parse(m).data; if (d && 'pipelineState' in d) states.push(d.pipelineState); } };
+    assert.equal(await wf.robotPowerOnClick(ws, state, R, 'a'), false);
+    assert.ok(!states.includes(3), 'WORK_MODE must not be set when speech is missing');
+    assert.notEqual(state.pipelineState, 3);
+    assert.ok(log.events.some(e => e.event === 'startup.check' && e.stage === 'speech' && e.outcome === 'failed'));
+}
+
+async function testResumeStaysPaused() {
+    const { wf, log } = await loadWorkflow({ present: new Set([TTS]) });
+    const state = { pipelineState: 4 };
+    assert.equal(await wf.restartFromPauseProcedures({ send() {} }, state, R), false);
+    assert.equal(state.pipelineState, 4);
+    assert.deepEqual(log.popups, ['Speech not ready']);
+}
+
+async function testOptionalNodesDoNotAbort() {
+    const { wf, log } = await loadWorkflow({ present: new Set([TTS, STT, `/${R}/move_base`, `/${R}/navigation`]) });
+    assert.equal(await wf.standUpProcedures({ send() {} }, R, 'a'), true);
+    for (const stage of ['face_tracking', 'breath']) {
+        assert.ok(log.events.some(e => e.event === 'startup.check' && e.stage === stage && e.outcome === 'failed'), stage);
+    }
+}
+
+async function testLaunchOutputGoesToFile() {
+    const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+    const { execSync } = require('node:child_process');
+    const c = await loadModule('constants.js', {}, { fetch: async () => ({ ok: false }) });
+    c.updateLaunchCommands();
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'launchlog-'));
+    fs.mkdirSync(path.join(home, 'bin'));
+    fs.writeFileSync(path.join(home, 'bin', 'roslaunch'), '#!/bin/sh\necho out-$2; echo err-$2 >&2\n', { mode: 0o755 });
+    fs.mkdirSync(path.join(home, '.ros', 'log', 'webapp_launch'), { recursive: true });
+    const old = path.join(home, '.ros', 'log', 'webapp_launch', 'tts_old.log');
+    fs.writeFileSync(old, 'x');
+    fs.utimesSync(old, new Date(Date.now() - 20 * 86400e3), new Date(Date.now() - 20 * 86400e3));
+    for (const [key, name] of [['TTS', 'tts'], ['STT2', 'stt'], ['FACE_TRACKING', 'face_tracking']]) {
+        const cmd = c.LAUNCH_COMMANDS[key];
+        assert.ok(!cmd.includes("'"), `${key} must not contain single quotes (bash -c '...')`);
+        assert.match(cmd, new RegExp(` >> ~/.ros/log/webapp_launch/${name}_\\$\\(date \\+%F_%H%M%S\\)\\.log 2>&1$`));
+        // Same wrapper as executeLocal in src/webapp.js.
+        const stdout = execSync(`bash -c '${cmd}'`, { env: { ...process.env, HOME: home, PATH: `${home}/bin:${process.env.PATH}` } });
+        assert.equal(stdout.toString(), '', `${key} stdout must not reach exec()`);
+    }
+    const logs = fs.readdirSync(path.join(home, '.ros', 'log', 'webapp_launch'));
+    assert.ok(!logs.includes('tts_old.log'), 'logs older than 14 days are pruned');
+    for (const name of ['tts', 'stt', 'face_tracking']) {
+        const f = logs.find(l => new RegExp(`^${name}_\\d{4}-\\d\\d-\\d\\d_\\d{6}\\.log$`).test(l));
+        assert.ok(f, `log file for ${name}`);
+        assert.match(fs.readFileSync(path.join(home, '.ros', 'log', 'webapp_launch', f), 'utf8'), /out-.*\nerr-/s);
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+}
+
+async function testStartWaitsForBase() {
+    // updateUI: Start disabled in INIT until the base answers over SSH.
+    const els = {};
+    const el = () => ({ disabled: null, style: {}, textContent: '', innerHTML: '', classList: { add() {}, remove() {}, toggle() {} },
+        querySelector: () => ({ textContent: '' }) });   // John's maintenance button needs toggle and querySelector
+    const document = { getElementById: id => (els[id] = els[id] || el()), querySelector: q => (els[q] = els[q] || el()) };
+    const utils = await loadModule('utils.js', {
+        './activity.js': { setRobotState() {} },   // John's activity screen
+        './api.js': { sendLocalCommand() {} },
+        './batterymonitor.js': { batteryMonitor: { getPowerAlert: () => false } },
+        './constants.js': {
+            STATE: { INIT: 0, WORK_MODE: 3 },
+            UI_STATES: { POWER_ON: {}, POWER_OFF: {}, SYSTEM_RUNNING: {}, SYSTEM_READY: {} }
+        }
+    }, { document, localStorage: {} });
+    utils.updateUI({ pipelineState: 0, baseReady: false });
+    assert.equal(els.mainBtn.disabled, true);
+    assert.equal(els['#systemStatus + span'].textContent, 'In attesa del computer base');
+    utils.updateUI({ pipelineState: 0, baseReady: true });
+    assert.equal(els.mainBtn.disabled, false);
+
+    // isBaseReady reads /api/base-ready and treats any failure as not ready.
+    let reply;
+    const api = await loadModule('api.js', {
+        './batterymonitor.js': { batteryMonitor: {} },
+        './constants.js': { NUC_BASE_IP: '', ROS_CATKIN_WS: '', ROS_HOSTNAME: '', ROS_IP: '', ROS_MASTER_URI: '',
+            ROS_SRC_FOLDER: '', ROS_COMMANDS: { SETUP: '' }, LAUNCH_COMMANDS: {} },
+        './utils.js': { updateBatteryGraphics() {} },
+        './startupLog.js': { logStartupEvent() {} }
+    }, { fetch: async (url) => { assert.equal(url, '/api/base-ready'); return reply(); } });
+    reply = () => ({ ok: true, json: async () => ({ ready: true }) });
+    assert.equal(await api.isBaseReady(), true);
+    reply = () => ({ ok: true, json: async () => ({ ready: false }) });
+    assert.equal(await api.isBaseReady(), false);
+    reply = () => { throw new Error('offline'); };
+    assert.equal(await api.isBaseReady(), false);
+
+    // A Start press with the base not ready does not start the robot.
+    let starts = 0;
+    const state = { pipelineState: 0, isPowered: false, baseReady: true };
+    const handler = await loadModule('handlerButtonClick/handleMainButtonClick.js', {
+        '../api.js': { isBaseReady: async () => false, showSyncedPopup: async () => true },
+        '../constants.js': { STATE: { INIT: 0, DOCKED: 1, RECOVERY_FROM_EMERGENCY: 2, WORK_MODE: 3, PAUSED: 4 } },
+        '../utils.js': { updateUI() {} },
+        '../workflow.js': { robotPowerOnClick: async () => { starts++; return true; },
+            pauseProcedures() {}, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {} },
+        '../startupLog.js': { logStartupEvent() {}, newStartupAttemptId: () => 't' }
+    }, { document: { getElementById: () => ({ disabled: false }) } });
+    await handler.handleMainButtonClick({ send() {} }, state, R);
+    assert.equal(starts, 0);
+    assert.equal(state.baseReady, false);
+}
+
+async function testBatteryAge() {
+    const { BatteryMonitor } = await loadModule('batterymonitor.js', {});
+    const m = new BatteryMonitor();
+    assert.equal(m.getReadingAgeMs(), null);
+    m.updateState(false, false, true, true, 17);
+    assert.equal(typeof m.lastUpdateMs, 'number');
+    assert.ok(m.getReadingAgeMs() >= 0 && m.getReadingAgeMs() < 1000);
+}
+
+async function testLowBatteryShutdownLogged() {
+    const { wf, log } = await loadWorkflow({ present: new Set(),
+        battery: { getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
+    assert.equal(await wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R), true);
+    await new Promise(r => setTimeout(r, 50));  // robotPowerOffClick is not awaited
+    const auto = log.events.find(e => e.event === 'shutdown.auto');
+    assert.ok(auto, 'shutdown.auto logged');
+    assert.match(auto.detail, /^reason=low_battery_docked level=12 age_ms=800 /);
+    assert.ok(auto.detail.length <= 160);
+    assert.ok(log.order.indexOf('shutdown.auto') < log.order.findIndex(c => /launch_say_tired$/.test(c)), 'logged before SAY_TIRED');
+    const begin = log.events.find(e => e.event === 'shutdown.begin');
+    assert.equal(begin && begin.id, auto.id, 'power-off uses the same attemptId');
+}
+
+async function testRetryAfterFailedStart() {
+    const present = new Set([TTS, '/rosout', `/${R}/move_base`, `/${R}/navigation`]);  // STT missing
+    const { wf, log } = await loadWorkflow({ present });
+    const state = { pipelineState: 0, isPowered: true };
+    const ws = { send() {} };
+    assert.equal(await wf.robotPowerOnClick(ws, state, R, 'a'), false);
+    assert.equal(state.startFailed, 'stand_up');
+    assert.equal(state.pipelineState, 2);
+    const before = log.events.filter(e => e.event === 'startup.state' && e.stage === 'activate_robot').length;
+    present.add(STT);
+    assert.equal(await wf.robotPowerOnClick(ws, state, R, 'b'), true);
+    assert.equal(state.pipelineState, 3);
+    assert.equal(state.startFailed, false);
+    const after = log.events.filter(e => e.event === 'startup.state' && e.stage === 'activate_robot').length;
+    assert.equal(after, before, 'retry after a failed stand-up skips activation (no second backward move)');
+
+    // A stale flag in INIT (e.g. after a reboot) means a full start.
+    const s2 = { pipelineState: 0, startFailed: 'stand_up' };
+    await wf.robotPowerOnClick(ws, s2, R, 'c');
+    assert.equal(log.events.filter(e => e.event === 'startup.state' && e.stage === 'activate_robot').length, after + 1);
+
+    // Touch screen: Retry and Power Off enabled after a failed start, disabled while starting.
+    const els = {};
+    const el = () => ({ disabled: null, style: {}, textContent: '', innerHTML: '', classList: { add() {}, remove() {}, toggle() {} },
+        querySelector: () => ({ textContent: '' }) });   // John's maintenance button needs toggle and querySelector
+    const document = { getElementById: id => (els[id] = els[id] || el()), querySelector: q => (els[q] = els[q] || el()) };
+    const utils = await loadModule('utils.js', {
+        './activity.js': { setRobotState() {} },   // John's activity screen
+        './api.js': { sendLocalCommand() {} },
+        './batterymonitor.js': { batteryMonitor: { getPowerAlert: () => false } },
+        './constants.js': { STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3 },
+            UI_STATES: { POWER_ON: {}, POWER_OFF: {}, SYSTEM_RUNNING: {}, SYSTEM_READY: {} } }
+    }, { document, localStorage: {} });
+    utils.updateUI({ pipelineState: 2, startFailed: false });
+    assert.equal(els.mainBtn.disabled, true);
+    assert.equal(els.secondBtn.disabled, true);
+    utils.updateUI({ pipelineState: 2, startFailed: 'stand_up' });
+    assert.equal(els.mainBtn.disabled, false);
+    assert.equal(els.secondBtn.disabled, false);
+    assert.match(els.mainBtn.innerHTML, /Riprova/);
+}
+
+const NAV = [`/${R}/move_base`, `/${R}/navigation`];
+const has = (list, re) => list.some(c => re.test(c));
+
+// Settings "Movimenti spontanei della testa" (headIdle): Start / Riprendi run the head controller instead of
+// face_tracking.launch; the autonomy node gets the head flags; Pausa / Home stop it; OFF, static or headMotion off:
+// face_tracking.launch as before.
+async function testHeadStack() {
+    const up = () => new Set([TTS, STT, '/rosout', ...NAV]);
+    const ON = { headIdle: true };
+    const vision = (w, re) => has(w.log.launches, re), base = (w, re) => has(w.log.commands, re);
+    // Full start, autonomy on: the controller, the autonomy node does the idle looks (no standalone node).
+    let w = await loadWorkflow({ present: up(), autonomy: true, settings: ON });
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a'), true);
+    assert.ok(base(w, /&& bash HS base-start$/), 'base: arbiter + lease stub');
+    assert.ok(vision(w, /&& bash HS vision-start$/), 'vision: attention + gesture server, no standalone behaviour');
+    assert.ok(!vision(w, /launch_face$/), 'no face_tracker (second head writer)');
+    assert.ok(vision(w, /FACE_RECOGNITION_LOG/), 'face_recognition alone');
+    assert.ok(vision(w, /autonomy\.launch .*enable_head_sorry:=true enable_head_idle_looks:=true/), 'autonomy head flags on');
+    // Balance start: no autonomy node, the standalone idle-look node runs.
+    w = await loadWorkflow({ present: up(), autonomy: true, settings: ON });
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a', 'balance'), true);
+    assert.ok(vision(w, /&& bash HS vision-start behaviour$/));
+    // Static start: head still, face_tracking.launch with auto mode false, no controller.
+    w = await loadWorkflow({ present: up(), autonomy: true, settings: ON });
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a', 'static'), true);
+    assert.ok(vision(w, /launch_face$/) && !vision(w, /HS vision-start/) && !base(w, /HS base-start/));
+    // OFF, and headMotion off with headIdle on: today's path; autonomy head flags off.
+    for (const settings of [{ headIdle: false }, { headIdle: true, headMotion: false }]) {
+        w = await loadWorkflow({ present: up(), autonomy: true, settings });
+        assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a'), true);
+        assert.ok(vision(w, /launch_face$/) && !vision(w, /HS vision-start/) && !base(w, /HS base-start/), JSON.stringify(settings));
+        assert.ok(vision(w, /enable_head_sorry:=false enable_head_idle_looks:=false/), 'autonomy head flags off');
+    }
+    // Pausa: the controller stops (head to the centre) before PAUSED; Riprendi starts it again with the flags.
+    const present = up();
+    present.add('/adriano_autonomy');
+    w = await loadWorkflow({ present, autonomy: true, settings: ON, onLaunch: relaunching(present) });
+    const state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await w.wf.pauseProcedures({ send() {} }, state, R), true);
+    const o = w.log.order;
+    const stop = o.findIndex(c => /&& bash HS stop$/.test(c));
+    assert.ok(stop >= 0 && stop < o.indexOf('pause.complete'), 'stop before PAUSED');
+    assert.equal(await w.wf.restartFromPauseProcedures({ send() {} }, state, R), true);
+    assert.ok(o.findIndex(c => /HS vision-start$/.test(c)) > stop && o.findIndex(c => /HS base-start$/.test(c)) > stop, 'resume restarts it');
+    assert.ok(!vision(w, /launch_face$/));
+    assert.ok(vision(w, /autonomy\.launch .*enable_head_idle_looks:=true/));
+    // Home stops it too.
+    w = await loadWorkflow({ present: up(), autonomy: true, settings: ON });
+    await w.wf.goHomeProcedures({ send() {} }, R);
+    assert.ok(vision(w, /&& bash HS stop$/), 'home stops the controller');
+    // The settings switch arms / disarms the arbiter too.
+    w.wf.applyHeadMotion(R, false);
+    assert.ok(vision(w, /head_attention\/arbiter\/enable "data: false"/));
+}
+
+async function testStartModes() {
+    // Start without motion: no IMU, body, docking move, breath or navigation; head off before face tracking.
+    let w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout']) });
+    let state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, state, R, 'a', 'static'), true);
+    assert.equal(state.pipelineState, 3);
+    assert.equal(state.startMode, 'static');
+    assert.deepEqual(w.log.calls, [], 'static start must not call IMU, system or docking');
+    assert.ok(!has(w.log.commands, /launch_breath|launch_nav|target_location/), 'static start: no breath or navigation');
+    const headOff = w.log.order.findIndex(c => /auto_mode_status std_msgs\/Bool "data: false"/.test(c));
+    assert.ok(headOff >= 0 && headOff < w.log.order.findIndex(c => /launch_face$/.test(c)), 'head off is published before face tracking starts');
+
+    // Balance only: body activation yes, navigation no.
+    w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout']) });
+    state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, state, R, 'a', 'balance'), true);
+    assert.ok(w.log.calls.includes('imu') && w.log.calls.includes('system'));
+    assert.ok(!has(w.log.commands, /launch_nav|target_location/), 'balance start: no navigation');
+
+    // Gestures off: no breathing rosbag; head motion on: no head-off message.
+    w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), settings: { gestures: false } });
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a'), true);
+    assert.ok(!has(w.log.commands, /launch_breath/));
+    assert.ok(has(w.log.commands, /launch_nav/), 'full start still launches navigation');
+    assert.ok(!has(w.log.launches, /auto_mode_status/));
+}
+
+async function testAutoShutdownSetting() {
+    const { wf, log } = await loadWorkflow({ present: new Set(), settings: { autoShutdownOnDock: false },
+        battery: { getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
+    assert.equal(await wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R), true);
+    await new Promise(r => setTimeout(r, 50));
+    assert.ok(has(log.launches, /launch_say_tired/), 'says tired also when auto power-off is off (John 30/11)');
+    assert.ok(!log.events.some(e => e.event === 'shutdown.begin'), 'no power-off when auto power-off is off');
+    assert.ok(log.events.some(e => e.event === 'shutdown.auto_skipped'));
+}
+
+async function testTour() {
+    const tour = ['/obstacle_manager', '/navigation_server', '/top_level_state_machine_node'].map(n => `/${R}${n}`);
+    const { wf, log } = await loadWorkflow({ present: new Set([...tour]) });
+    const state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await wf.startTour({ send() {} }, state, R, 'a'), true);
+    assert.equal(state.startMode, 'tour');
+    assert.ok(!has(log.commands, /launch_roscore/), 'robot already started: tour nodes only');
+    const nav = log.launches.findIndex(c => /launch_tour_nav$/.test(c));
+    const sm = log.launches.findIndex(c => /launch_tour_sm$/.test(c));
+    assert.ok(nav >= 0 && sm > nav, 'navigation server before the tour state machine');
+    await wf.pauseProcedures({ send() {} }, state, R);
+    assert.ok(has(log.launches, /rosnode kill .*top_level_state_machine_node/), 'pause stops the tour');
+}
+
+// AUTONOMY.ENABLED: Start Tour sends "start" to the autonomy tour, never the old tour; balance starts no autonomy;
+// pause and home stop it. ENABLED false: no autonomy command at all.
+async function testAutonomyTour() {
+    const NAV = [`/${R}/move_base`, `/${R}/navigation`];
+    const AUTO = '/adriano_autonomy';
+    let w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV, AUTO]), autonomy: true });
+    let state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await w.wf.startTour({ send() {} }, state, R, 'a'), true);
+    assert.equal(state.startMode, 'tour');
+    assert.ok(!has(w.log.launches, /launch_tour_nav|launch_tour_sm/), 'old tour never starts');
+    assert.ok(has(w.log.launches, /tour\/command std_msgs\/String "data: start"/), 'start sent to the autonomy tour');
+    assert.ok(w.log.launches.every(c => !c.includes("'")), 'no single quote in local commands');
+    await w.wf.pauseProcedures({ send() {} }, state, R);
+    assert.ok(has(w.log.launches, /tour\/command std_msgs\/String "data: stop".*rosnode kill \/adriano_autonomy/), 'pause stops the tour and the node');
+
+    w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), autonomy: true });
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a', 'balance'), true);
+    assert.ok(!has(w.log.launches, /autonomy\.launch/), 'balance start: no autonomy');
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'b'), true);
+    assert.ok(has(w.log.launches, /roslaunch adriano_autonomy autonomy\.launch args enable_social_events:=false/), 'full start: autonomy');
+
+    w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]) });
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'c'), true);
+    await w.wf.pauseProcedures({ send() {} }, { pipelineState: 3, startMode: 'full' }, R);
+    assert.ok(!has(w.log.launches, /autonomy|tour\/command/), 'ENABLED false: no autonomy command');
+}
+
+// Navigazione menu: known targets only, WORK_MODE only; the tour stops first, the goal is cancelled before the target.
+async function testNavigation() {
+    const ws = { send() {} };
+    let w = await loadWorkflow({ present: new Set(), autonomy: true });
+    let state = { pipelineState: 3, startMode: 'tour' };
+    assert.equal(await w.wf.navigateTo(ws, state, R, 'Mostra9'), false, 'unknown target refused');
+    assert.equal(await w.wf.navigateTo(ws, { pipelineState: 4 }, R, 'Mostra1'), false, 'paused: refused');
+    assert.equal(await w.wf.navigateTo(ws, { pipelineState: 3, startMode: 'balance' }, R, 'Mostra1'), false, 'balance: refused');
+    assert.equal(await w.wf.navigateTo(ws, state, R, 'Mostra1'), true);
+    assert.equal(state.startMode, 'full', 'old tour mode ends');
+    assert.equal(state.navTarget, 'Mostra1');
+    const go = w.log.commands.find(c => c.includes('target_location'));
+    assert.ok(/tour\/command std_msgs\/String "data: stop".*move_base\/cancel.*sleep 2.*target_location std_msgs\/String "data: Mostra1"/.test(go), go);
+    assert.ok(!go.includes("'"), 'no single quote');
+    await w.wf.stopNavigation(ws, state, R, 'pause');
+    assert.ok(w.log.commands[w.log.commands.length - 1].includes('move_base/cancel'));
+    assert.equal(await w.wf.retryNavigation(ws, state, R), true);
+    assert.equal(w.log.commands.filter(c => c.includes('target_location')).length, 2, 'retry resends the last target');
+    w = await loadWorkflow({ present: new Set() });
+    await w.wf.navigateTo(ws, { pipelineState: 3, startMode: 'full' }, R, 'DockStation');
+    assert.ok(!has(w.log.commands, /tour\/command/), 'ENABLED false: no autonomy tour command');
+}
+
+// Tour return home (adriano_autonomy docs/TOUR_STATUS.md): a change to HOME with go_home "tour_go_home_*" docks
+// without a second DockStation; a latched HOME, or our own DockStation (dock_requested, go_home null), does nothing.
+const tourMsg = st => `data: "${JSON.stringify(st).replace(/"/g, '\\"')}"`;
+const TOUR_HOME = { state: 'HOME', reason: 'tour_go_home_battery', go_home: 'tour_go_home_battery' };
+async function waitFor(pred) { for (let i = 0; i < 100 && !pred(); i++) await new Promise(r => setTimeout(r, 5)); }
+
+async function testTourHome() {
+    const ws = { send() {} };
+    const tourOut = { value: tourMsg({ state: 'HOME', go_home: 'tour_go_home_other' }) };
+    const w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut });
+    const state = { pipelineState: 3, startMode: 'full' };
+    let t = 0;
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'latched non-battery HOME at the first read: no dock');
+    tourOut.value = tourMsg({ state: 'NAVIGATING', station: 'Mostra2', go_home: null });
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false);
+    tourOut.value = tourMsg({ state: 'HOME', reason: 'dock_requested', go_home: null });
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'our own DockStation: no dock');
+    tourOut.value = tourMsg({ state: 'GO_HOME', reason: 'conversation', go_home: 'tour_go_home_battery' });
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'GO_HOME held: wait');
+    tourOut.value = tourMsg(TOUR_HOME);
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), true, 'tour went home: dock');
+    await waitFor(() => w.log.calls.includes('docking'));
+    assert.ok(w.log.calls.includes('docking'), 'charger alignment runs');
+    assert.ok(!has(w.log.commands, /target_location.*DOCK_STATION/), 'no second DockStation');
+    assert.equal(w.log.autoRestart, true, 'battery return: auto restart');
+    assert.ok(has(w.log.launches, /rosnode kill \/robot_adriano.*STOP_FACE_RECOGNITION/), "face nodes stopped");
+    tourOut.value = tourMsg({ state: 'NAVIGATING', go_home: null });
+    await w.wf.checkTourHome(ws, state, R, t += 5000);
+    tourOut.value = tourMsg(TOUR_HOME);
+    assert.equal(await w.wf.checkTourHome(ws, state, R, t += 5000), false, 'one dock per start');
+}
+
+// Live bug 2026-12-01 15:35 (measured): after Riprendi the tour went home for battery, the first status the webapp read
+// was already HOME tour_go_home_battery, and the webapp stayed in WORK_MODE (no docking). A battery HOME always docks,
+// with the homing order: autonomy and head stay until the drive ends, then they stop, then the docking.
+async function testTourBatteryHomeFirstRead() {
+    const ws = { send() {} };
+    const w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut: { value: tourMsg(TOUR_HOME) } });
+    assert.equal(await w.wf.checkTourHome(ws, { pipelineState: 3, startMode: 'full' }, R, 5000), true, 'battery HOME at the first read: dock');
+    await waitFor(() => w.log.calls.includes('docking'));
+    assert.ok(w.log.calls.includes('docking'), 'docking_backward runs');
+    assert.ok(w.log.events.some(e => e.event === 'battery.homing_drive'), 'homing order');
+    assert.ok(!has(w.log.commands, /target_location.*DOCK_STATION/), 'no second DockStation');
+}
+
+// Owner 2026-12-01 15:40: battery go-home with the autonomy node running: "go_home" to the tour (homing), STT off,
+// DockStation at once (no tired line first: the node says it while driving), autonomy and head stopped only after
+// the drive ended.
+async function testNeedChargeHoming() {
+    const ws = { send() {} };
+    const w = await loadWorkflow({ present: new Set([TTS, STT]), autonomy: true, tourOut: { value: tourMsg({ state: 'IDLE', go_home: null }) } });
+    assert.equal(await w.wf.needChargeHome(ws, { pipelineState: 3, startMode: 'full' }, R), 'webapp');
+    await waitFor(() => w.log.calls.includes('docking'));
+    const all = w.log.order.map(c => typeof c === 'string' ? c : '');
+    const goHome = all.findIndex(c => /tour\/command std_msgs\/String "data: go_home"/.test(c));
+    const dock = all.findIndex(c => /target_location.*DOCK_STATION/.test(c));
+    const kill = all.findIndex(c => /rosnode kill \/adriano_autonomy|rosnode kill .*ADRIANO|tour\/command std_msgs\/String "data: stop"/.test(c));
+    assert.ok(goHome >= 0 && dock > goHome, `go_home before DockStation (${goHome}, ${dock})`);
+    assert.ok(kill > dock, `autonomy stopped only after the drive (${kill} > ${dock})`);
+    assert.ok(!all.some(c => c.includes(w.wf.TIRED_LINE)), 'no webapp tired line: the autonomy node says it');
+    assert.ok(all.slice(0, dock).some(c => /rosnode kill \/robot_adriano\/speech2text|STOP_STT/.test(c)), 'STT off before the drive');
+}
+
+// need_for_charge with the autonomy tour: one trigger only.
+async function testNeedChargeHome() {
+    const ws = { send() {} };
+    const state = () => ({ pipelineState: 3, startMode: 'full' });
+    const dockSent = w => has(w.log.commands, /target_location.*DOCK_STATION/);
+    const tourStopSent = w => has(w.log.launches.concat(w.log.commands), /tour\/command.*stop/);
+    // 1. Tour running: no DockStation, no tour stop, no autonomy kill; dock on the tour's HOME.
+    let tourOut = { value: tourMsg({ state: 'NAVIGATING', go_home: null }) };
+    let w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut });
+    let st = state();
+    assert.equal(await w.wf.needChargeHome(ws, st, R), 'wait_tour');
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(!dockSent(w) && !tourStopSent(w) && !has(w.log.launches, /adriano_autonomy/), 'tour keeps its go-home');
+    tourOut.value = tourMsg({ state: 'GO_HOME', reason: 'conversation', go_home: 'tour_go_home_battery' });
+    assert.equal(await w.wf.checkTourHome(ws, st, R, Date.now() + 5000), false);
+    tourOut.value = tourMsg(TOUR_HOME);
+    assert.equal(await w.wf.checkTourHome(ws, st, R, Date.now() + 10000), true);
+    await waitFor(() => w.log.calls.includes('docking'));
+    assert.ok(w.log.calls.includes('docking') && !dockSent(w), 'docked without a second DockStation');
+    assert.ok(w.log.events.some(e => e.event === 'battery.home_by_tour'), 'path logged');
+    // 2. Tour already HOME when need_for_charge fires: dock now, no DockStation; the watcher does not dock again.
+    tourOut = { value: tourMsg(TOUR_HOME) };
+    w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut });
+    st = state();
+    assert.equal(await w.wf.needChargeHome(ws, st, R), 'tour_home');
+    assert.equal(await w.wf.checkTourHome(ws, st, R, Date.now() + 5000), false, 'no second dock');
+    await waitFor(() => w.log.calls.includes('docking'));
+    assert.ok(!dockSent(w));
+    // 3. Tour silent for 120 s: our own Home (DockStation).
+    tourOut = { value: tourMsg({ state: 'GO_HOME', reason: 'conversation', go_home: 'tour_go_home_battery' }) };
+    w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut });
+    st = state();
+    assert.equal(await w.wf.needChargeHome(ws, st, R), 'wait_tour');
+    assert.equal(await w.wf.checkTourHome(ws, st, R, Date.now() + 60000), false, 'still waiting at 60 s');
+    assert.equal(await w.wf.checkTourHome(ws, st, R, Date.now() + 121000), true, 'fallback at 120 s');
+    await waitFor(() => dockSent(w));
+    assert.ok(dockSent(w), 'own DockStation after the timeout');
+    assert.ok(w.log.events.some(e => e.event === 'battery.home_fallback'));
+    // 4. Tour idle or stopped: our own Home as before.
+    for (const idle of ['IDLE', 'STOPPED']) {
+        w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut: { value: tourMsg({ state: idle, go_home: null }) } });
+        assert.equal(await w.wf.needChargeHome(ws, state(), R), 'webapp', idle);
+        await waitFor(() => dockSent(w));
+        assert.ok(dockSent(w), `${idle}: own DockStation`);
+    }
+    // 5. AUTONOMY off: our own Home, no tour read.
+    w = await loadWorkflow({ present: new Set(), autonomy: false, tourOut: { value: tourMsg(TOUR_HOME) } });
+    assert.equal(await w.wf.needChargeHome(ws, state(), R), 'webapp');
+    await waitFor(() => dockSent(w));
+    assert.ok(dockSent(w), 'autonomy off: own DockStation');
+    assert.equal(w.wf.isTourGoHome({ state: 'HOME', reason: 'tour_complete_go_home', go_home: null }), false, 'prefix only');
+    assert.equal(w.wf.isTourGoHome({ state: 'HOME', go_home: 'something_else' }), false, 'prefix only');
+}
+
+
+// Battery Home by the webapp (owner 2026-12-01): the handshake ends and the robot says the tired line BEFORE any node
+// stops and before DockStation; a navigation target and the Home steps also wait for the arm.
+async function testBatteryTiredLine() {
+    const ws = { send() {} };
+    const w = await loadWorkflow({ present: new Set([TTS, STT]), waitReply: c => /ego_speech/.test(c) ? 'tired_line=spoken\n' : '' });
+    assert.equal(await w.wf.needChargeHome(ws, { pipelineState: 3, startMode: 'full' }, R), 'webapp');
+    await waitFor(() => has(w.log.commands, /target_location.*DOCK_STATION/));
+    const order = w.log.order;
+    const line = order.findIndex(c => typeof c === 'string' && c.includes(`ego_speech std_msgs/String "it-it|NONE|${w.wf.TIRED_LINE}"`));
+    const cancel = order.findIndex(c => typeof c === 'string' && c.includes('handshake_cancel'));
+    const firstKill = order.findIndex(c => typeof c === 'string' && /rosnode kill|STOP_|tour\/command/.test(c));
+    const dock = order.findIndex(c => typeof c === 'string' && /target_location.*DOCK_STATION/.test(c));
+    assert.ok(cancel >= 0 && line >= 0, 'cancel and line sent');
+    assert.ok(cancel <= line && line < dock && (firstKill < 0 || line < firstKill), `order cancel ${cancel} line ${line} kill ${firstKill} dock ${dock}`);
+    const cmd = order[line];
+    assert.ok(cmd.indexOf('handshake_cancel') < cmd.indexOf('handshake_status') && cmd.indexOf('handshake_status') < cmd.indexOf('ego_speech'), 'arm first, then the line');
+    assert.ok(cmd.includes('"it-it|NONE|(EOS)"') && cmd.includes('grep -qx /robot_adriano/text2speech'), 'EOS and the no-TTS skip');
+    assert.ok(cmd.includes('say_tired_spoken'), 'no second tired sentence');
+    assert.ok(!cmd.includes("'"), 'no single quote');
+    assert.ok(w.log.events.some(e => e.event === 'battery.tired_line' && e.detail === 'tired_line=spoken'), 'logged');
+    assert.equal(w.wf.TIRED_LINE, 'Sono stanco, torno alla mia postazione di ricarica.');
+    const go = w.wf.navCommands.go(R, 'Mostra1');
+    assert.ok(go.indexOf('handshake_cancel') >= 0 && go.indexOf('handshake_status') < go.indexOf('target_location'), 'target waits for the arm');
+    assert.ok(w.wf.navCommands.unstuck(R, 'Mostra1').indexOf('handshake_status') < w.wf.navCommands.unstuck(R, 'Mostra1').indexOf('target_location'));
+    assert.ok(!go.includes("'"));
+}
+
+// Settings "Avvia il tour all'avvio" (tourAutostart): a full Start and a Riprendi send "start" once; switch off,
+// static/balance, a tour already running, or Start Tour's own full start send nothing extra.
+async function testTourAutostart() {
+    const ws = { send() {} };
+    const NAV = [`/${R}/move_base`, `/${R}/navigation`];
+    const up = () => new Set([TTS, STT, '/rosout', ...NAV, '/adriano_autonomy']);
+    const starts = log => log.launches.filter(c => /tour\/command std_msgs\/String "data: start"/.test(c)).length;
+    const auto = log => log.events.filter(e => e.event === 'tour.autostart').map(e => e.outcome + (e.detail ? ':' + e.detail : ''));
+
+    const skip = (s, st, en = true, sw = true) => w.wf.tourAutostartSkip(en, sw, s, st);
+    const p0 = up();
+    let w = await loadWorkflow({ present: p0, autonomy: true, onLaunch: relaunching(p0) });
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, null), null);
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, { state: 'IDLE' }), null);
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, { state: 'STOPPED' }), null);
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, null, true, undefined), null, 'missing key: default ON');
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, null, false), 'autonomy_off');
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, null, true, false), 'switch_off');
+    assert.equal(skip({ pipelineState: 4, startMode: 'full' }, null), 'not_work_mode');
+    assert.equal(skip({ pipelineState: 3, startMode: 'balance' }, null), 'mode_balance');
+    assert.equal(skip({ pipelineState: 3, startMode: 'static' }, null), 'mode_static');
+    for (const st of ['NAVIGATING', 'PAUSED', 'RETRY', 'DWELL', 'GO_HOME']) {
+        assert.equal(skip({ pipelineState: 3, startMode: 'tour' }, { state: st }), `tour_${st}`, st);
+    }
+    // 2026-12-01 15:35: never "start" against a battery go-home
+    assert.equal(skip({ pipelineState: 3, startMode: 'full' }, { state: 'HOME', go_home: 'tour_go_home_battery' }), 'tour_going_home');
+    assert.equal(w.wf.tourAutostartSkip(true, true, { pipelineState: 3, startMode: 'full' }, null, true), 'need_charge');
+
+    // Start: one "start" after WORK_MODE, then Pausa / Riprendi: one more.
+    let state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'a'), true);
+    await waitFor(() => auto(w.log).length === 2);
+    assert.equal(starts(w.log), 1, 'Start: tour started once');
+    assert.equal(state.startMode, 'tour');
+    const order = w.log.order;
+    assert.ok(order.indexOf('startup.complete') < order.indexOf('tour.autostart'), 'after WORK_MODE');
+    assert.equal(state.pipelineState, 3);
+    assert.deepEqual(auto(w.log), ['dispatched', 'passed']);
+    await w.wf.pauseProcedures(ws, state, R);
+    state.pipelineState = 4;
+    assert.equal(await w.wf.restartFromPauseProcedures(ws, state, R), true);
+    await waitFor(() => starts(w.log) === 2);
+    assert.equal(starts(w.log), 2, 'Riprendi: tour started again');
+
+    // Start Tour from Settings (robot off): its own start only, no second "start".
+    w = await loadWorkflow({ present: up(), autonomy: true });
+    assert.equal(await w.wf.startTour(ws, { pipelineState: 0 }, R, 'b'), true);
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(starts(w.log), 1, 'Start Tour: one start');
+    assert.deepEqual(auto(w.log), []);
+
+    // Switch off; balance mode; tour already running; autonomy off.
+    w = await loadWorkflow({ present: up(), autonomy: true, settings: { tourAutostart: false } });
+    assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'c'), true);
+    await waitFor(() => auto(w.log).length > 0);
+    assert.equal(starts(w.log), 0);
+    assert.deepEqual(auto(w.log), ['skipped:switch_off']);
+    w = await loadWorkflow({ present: up(), autonomy: true });
+    assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'd', 'balance'), true);
+    await waitFor(() => auto(w.log).length > 0);
+    assert.deepEqual(auto(w.log), ['skipped:mode_balance']);
+    assert.equal(starts(w.log), 0, 'balance: no tour');
+    w = await loadWorkflow({ present: up(), autonomy: true, tourOut: { value: tourMsg({ state: 'DWELL' }) } });
+    assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'e'), true);
+    await waitFor(() => auto(w.log).length > 0);
+    assert.equal(starts(w.log), 0, 'tour already running: nothing');
+    assert.deepEqual(auto(w.log), ['skipped:tour_DWELL']);
+    w = await loadWorkflow({ present: up() });
+    assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'f'), true);
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(starts(w.log), 0);
+    assert.deepEqual(auto(w.log), [], 'autonomy off: not even logged');
+}
+
+// 2026-12-01 on the robot: the startup drive to Mostra1 was still active when the autostart sent "start"; the tour
+// refused (start_refused_another_goal_is_active) and the autostart gave up after 60 s. It must wait for the drive,
+// never cancel it, and stop waiting on Pausa, Home, Stop, a state other than WORK_MODE, or the switch off.
+async function testTourWaitsForStartupDrive() {
+    const ws = { send() {} };
+    const up = () => new Set([TTS, STT, '/rosout', `/${R}/move_base`, `/${R}/navigation`, '/adriano_autonomy']);
+    const START = /tour\/command std_msgs\/String "data: start"/;
+    const starts = log => log.launches.filter(c => START.test(c)).length;
+    const auto = log => log.events.filter(e => e.event === 'tour.autostart').map(e => e.outcome);
+    const ev = (log, name) => log.events.filter(e => e.event === name).map(e => e.outcome);
+    const refused = tourMsg({ state: 'IDLE', reason: 'start_refused_another_goal_is_active' });
+    const running = tourMsg({ state: 'NAVIGATING', station: 'Mostra2' });
+    // Other stdout lines before the status (setup scripts) must not hide it.
+    const drive = n => { let calls = 0; return cmd => 'setup noise\n' + (START.test(cmd) && ++calls > n ? running : refused); };
+    const settle = () => new Promise(r => setTimeout(r, 30));
+
+    // Start: refused for 30 rounds (longer than the old 18 retries), then the drive ends: the tour starts.
+    let w = await loadWorkflow({ present: up(), autonomy: true, waitReply: drive(30) });
+    let state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'a'), true);
+    await waitFor(() => auto(w.log).length === 2);
+    assert.deepEqual(auto(w.log), ['dispatched', 'passed'], 'autostart waits for the startup drive');
+    assert.equal(starts(w.log), 31);
+    assert.deepEqual(ev(w.log, 'tour.wait'), ['waiting', 'ended'], 'the wait is logged');
+    assert.equal(state.startMode, 'tour');
+    assert.ok(!has(w.log.launches.concat(w.log.commands), /move_base\/cancel|data: stop/), 'the startup drive is never cancelled');
+    assert.ok(w.log.launches.every(c => !c.includes("'")), 'no single quote in local commands');
+
+    // Pausa during the wait: no "start" after it.
+    w = await loadWorkflow({ present: up(), autonomy: true, waitReply: () => refused });
+    state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'b'), true);
+    await waitFor(() => ev(w.log, 'tour.wait').length === 1);
+    await w.wf.pauseProcedures(ws, state, R);
+    await waitFor(() => auto(w.log).length === 2);
+    let n = starts(w.log);
+    await settle();
+    assert.equal(starts(w.log), n, 'Pausa: no start after it');
+    assert.deepEqual(auto(w.log), ['dispatched', 'cancelled']);
+    assert.ok(w.log.events.some(e => e.event === 'tour.check' && e.outcome === 'cancelled'));
+
+    // Switch turned off during the wait.
+    w = await loadWorkflow({ present: up(), autonomy: true, waitReply: () => refused });
+    state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'c'), true);
+    await waitFor(() => ev(w.log, 'tour.wait').length === 1);
+    w.cfg.tourAutostart = false;
+    await waitFor(() => auto(w.log).length === 2);
+    assert.deepEqual(auto(w.log), ['dispatched', 'cancelled'], 'switch off ends the wait');
+    n = starts(w.log);
+    await settle();
+    assert.equal(starts(w.log), n);
+
+    // Settings "Start Tour" during the drive: returns at once (button free), the tour starts after the drive.
+    w = await loadWorkflow({ present: up(), autonomy: true, waitReply: drive(5) });
+    state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await w.wf.startTour(ws, state, R, 'd'), true, 'manual start: waits, does not fail');
+    await waitFor(() => state.startMode === 'tour');
+    assert.equal(state.startMode, 'tour');
+    assert.equal(starts(w.log), 6);
+
+    // Navigazione Stop during a manual wait: no "start" after it, no popup.
+    w = await loadWorkflow({ present: up(), autonomy: true, waitReply: () => refused });
+    state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await w.wf.startTour(ws, state, R, 'e'), true);
+    await w.wf.stopNavigation(ws, state, R, 'interrupt');
+    await settle();
+    n = starts(w.log);
+    await settle();
+    assert.equal(starts(w.log), n, 'Stop: no start after it');
+    assert.equal(state.startMode, 'full');
+    assert.ok(w.log.events.some(e => e.event === 'tour.check' && e.outcome === 'cancelled'));
+    assert.deepEqual(w.log.popups, [], 'operator stop: no failure popup');
+}
+
+// "Sono a" and "Sblocca e riprova".
+async function testRelocalize() {
+    const ws = { send() {} };
+    const w = await loadWorkflow({ present: new Set(), autonomy: true });
+    const state = { pipelineState: 3, startMode: 'full', navTarget: 'Mostra1' };
+    assert.equal(await w.wf.relocalizeAt(ws, state, R, 'Nowhere'), false);
+    assert.equal(await w.wf.relocalizeAt(ws, state, R, 'Mostra1'), true);
+    const c = w.log.commands[w.log.commands.length - 1];
+    assert.ok(/tour\/command.*"data: stop".*move_base\/cancel.*\/initialpose .*x: 3.1, y: -3.4.*z: -0.4, w: 0.9.*clear_costmaps/.test(c), c);
+    assert.ok(!c.includes("'") && !c.includes('target_location'), 'no quote, no motion');
+    assert.equal(await w.wf.unstuckNavigation(ws, state, R), true);
+    const u = w.log.commands[w.log.commands.length - 1];
+    assert.ok(/move_base\/cancel.*clear_costmaps.*target_location std_msgs\/String "data: Mostra1"/.test(u), u);
+    assert.equal(await w.wf.unstuckNavigation(ws, { pipelineState: 4, navTarget: 'Mostra1' }, R), false, 'paused: no motion');
+}
+
+// A hung await leaves the event loop empty and node exits 0: fail unless the end is reached.
+process.exitCode = 1;
+(async () => {
+    await testBothPresent();
+    await testRelaunchOnlyMissing();
+    await testStillMissingBlocksWorkMode();
+    await testResumeStaysPaused();
+    await testPauseLifecycle();
+    await testResumeWaitsForAutonomy();
+    await testOptionalNodesDoNotAbort();
+    await testLaunchOutputGoesToFile();
+    await testStartWaitsForBase();
+    await testBatteryAge();
+    await testLowBatteryShutdownLogged();
+    await testRetryAfterFailedStart();
+    await testStartModes();
+    await testHeadStack();
+    await testAutoShutdownSetting();
+    await testTour();
+    await testAutonomyTour();
+    await testNavigation();
+    await testTourHome();
+    await testNeedChargeHome();
+    await testTourBatteryHomeFirstRead();
+    await testNeedChargeHoming();
+    await testBatteryTiredLine();
+    await testRelocalize();
+    await testTourAutostart();
+    await testTourWaitsForStartupDrive();
+    console.log('startup fixes tests passed');
+    process.exitCode = 0;
+})().catch(error => { console.error(error); process.exitCode = 1; });
