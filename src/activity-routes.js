@@ -15,6 +15,8 @@ const SPEAKING_FRESH_MS = 2000;     // is_speaking is published at 20 Hz: older 
 const THINKING_MAX_MS = 30000;      // no answer after this long: stop showing "Sto pensando"
 const ANSWER_MAX_MS = 60000;        // an answer without finished_speaking: stop showing "Sto parlando" after this
 const TOUR_FRESH_MS = 10000;        // tour/status is latched and re-published at every tick of the tour node
+const DRIVE_MAX_MS = 360000;        // a drive with no move_base result after this long: stop showing it
+const ARRIVED_SHOW_MS = 600000;     // "Sono davanti alla base" after a DockStation drive, for this long
 
 const activity = {
     tour: null, tourAt: 0,                 // last tour/status (JSON from the tour node)
@@ -22,6 +24,8 @@ const activity = {
     heardAt: 0,                            // last sentence understood from a visitor (speech2text)
     answeredAt: 0,                         // last answer sent to the voice (ego_speech)
     finishedAt: 0,                         // last finished_speaking (the voice installed on the robot publishes this, not is_speaking)
+    target: null, targetAt: 0,             // last goal name sent to nav2points (target_location): Navigazione, Torna in base, start
+    resultAt: 0,                           // last move_base result (goal reached, cancelled or failed)
     rosAt: 0                               // last line received from any topic
 };
 
@@ -40,6 +44,15 @@ const WATCH = [
     } },
     { topic: 'finished_speaking', onValue: function (v, now) {
         if (/^true$/i.test(v.trim())) activity.finishedAt = now;
+    } },
+    // 2026-12-02: drives that are not the tour (Menu tecnico > Navigazione, the quick Navigazione button, Torna in base,
+    // the drive to Mostra1 after Start) showed "Sono pronto" or a stale tour state ("Mi sono fermato") while moving.
+    { topic: 'target_location', onValue: function (v, now) {
+        const name = v.trim().replace(/^['"]|['"]$/g, '');
+        if (name) { activity.target = name; activity.targetAt = now; }
+    } },
+    { topic: 'move_base/result', onValue: function (v, now) {
+        activity.resultAt = now;
     } }
 ];
 
@@ -82,6 +95,12 @@ function snapshot() {
         tour: (activity.tour && now - activity.tourAt < TOUR_FRESH_MS) ? activity.tour : null,
         speaking: speaking,
         thinking: thinking,
+        // drive: the last nav2points goal; active while no move_base result came after it
+        drive: activity.target && now - activity.targetAt < Math.max(DRIVE_MAX_MS, ARRIVED_SHOW_MS) ? {
+            target: activity.target,
+            active: activity.resultAt < activity.targetAt && now - activity.targetAt < DRIVE_MAX_MS,
+            ended: activity.resultAt >= activity.targetAt
+        } : null,
         time: new Date(now).toISOString()
     };
 }

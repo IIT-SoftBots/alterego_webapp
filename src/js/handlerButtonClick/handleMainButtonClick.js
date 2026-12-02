@@ -110,8 +110,8 @@ export async function handleMainButtonClick(ws, state, robotName) {
                 });
                 if (!started) {
                     await showSyncedPopup(ws, {
-                        title: 'Startup incomplete',
-                        text: 'Robot startup did not finish. Keep the robot supported and use the supervised recovery procedure.',
+                        title: 'Avvio non completato',
+                        text: 'Adriano non ha finito di accendersi. Tienilo sostenuto e segui la procedura di recupero assistita.',
                         icon: 'error'
                     });
                     return false;

@@ -48,6 +48,8 @@ export function describe(a, state, isDocked) {
                                         ? { icon: 'fa-comments', text: 'Mi sono fermato a parlare', sub: `Poi vado a ${s}`, tone: 'talk' }
                                         : { icon: 'fa-pause', text: 'Giro in pausa', sub: `Prossima tappa: ${s}`, tone: 'wait' }; break;
             case 'RETRY':      base = { icon: 'fa-rotate', text: `Riprovo ad andare a ${s}`, tone: 'wait' }; break;
+            // GO_HOME: the tour is ending (low battery, end of the tour) and is about to drive home (2026-12-02)
+            case 'GO_HOME':    base = { icon: 'fa-house', text: 'Sto tornando a casa', tone: 'move' }; break;
             case 'HOME':       base = isDocked
                                         ? { icon: 'fa-bed', text: 'Sono a casa', sub: 'Mi sto riposando', tone: 'ok' }
                                         : { icon: 'fa-house', text: 'Sto tornando a casa', tone: 'move' }; break;
@@ -58,8 +60,22 @@ export function describe(a, state, isDocked) {
         }
     }
 
+    // A nav2points drive that is not the tour's own (Navigazione, Torna in base, the drive after Start) wins over
+    // a tour state that is only left over: STOPPED (the "stop" sent before a direct goal), HOME, or no tour at all.
+    const drive = a && a.drive;
+    const tourIdle = !tour || ['STOPPED', 'IDLE', 'HOME'].indexOf(tour.state) !== -1;
+    if (drive && tourIdle && !isDocked && state !== STATE.DOCKED) {
+        const home = drive.target === 'DockStation';
+        if (drive.active) base = home ? { icon: 'fa-house', text: 'Sto tornando a casa', tone: 'move' }
+                                      : { icon: 'fa-person-walking', text: `Sto andando a ${station(drive.target)}`, tone: 'move' };
+        else if (drive.ended && home) base = { icon: 'fa-house', text: 'Sono davanti alla base', tone: 'wait' };
+    }
+
     if (!base) {
-        if (isDocked || state === STATE.DOCKED) base = { icon: 'fa-bed', text: 'Sono a casa', sub: 'Mi sto riposando', tone: 'ok' };
+        // docked only says "a casa" when nothing else is going on: starting up, a start without motion
+        // (Settings, the robot works on the dock) or a pause keep their own words (2026-12-02)
+        if (state === STATE.DOCKED || (isDocked && (state === STATE.INIT || state === undefined || state === null)))
+            base = { icon: 'fa-bed', text: 'Sono a casa', sub: 'Mi sto riposando', tone: 'ok' };
         else switch (state) {
             case STATE.WORK_MODE:               base = { icon: 'fa-face-smile', text: 'Sono pronto', tone: 'ok' }; break;
             case STATE.ACTIVATE_ROBOT:

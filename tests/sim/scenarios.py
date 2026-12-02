@@ -235,7 +235,7 @@ def s_stt_never_then_retry(sim):
     assert ui['main']['text'] == 'Riprova' and not ui['main']['disabled'], ui
     assert ui['second']['text'] == 'Spegni' and not ui['second']['disabled'], ui
     # The popup follows the state change by a moment: wait for it.
-    wait(lambda: 'Startup incomplete' in sim.ui()['popups'], 10, 'Startup incomplete popup')
+    wait(lambda: 'Avvio non completato' in sim.ui()['popups'], 10, 'Avvio non completato popup')
     imu_before, dock_before = launched('imu.launch'), launched('docking.launch')
     write(FR + '/faults.json', '{}')
     sim.press('mainBtn')

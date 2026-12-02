@@ -167,7 +167,8 @@ async function refreshNav() {
         (navAllowed() ? '' : '<div class="sg-note">Comandi disponibili solo con il robot al lavoro (avvio completo).</div>');
 }
 
-async function onNavTarget(target) {
+// Also used by the quick "Navigazione" button under the status (js/navigation.js): one path for every goal.
+export async function onNavTarget(target) {
     const ws = ctx.getWs();
     if (!navAllowed()) {
         await showSyncedPopup(ws, { title: 'Navigazione', text: 'Avvia prima il robot (avvio completo).', icon: 'info' });

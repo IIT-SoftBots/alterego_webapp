@@ -51,7 +51,10 @@ const RESTARTABLE = {
                         altNodes: ['/head_command_arbiter', '/head_attention', '/face_recognition'] },
     tts:              { host: 'vision', pkg: 'alterego_text2speech', launch: 'text2speech_prefetch.launch',
                         nodes: ['/text2speech'] },
+    // env: same variables as the webapp's own start (constants.js LAUNCH_COMMANDS.STT2, AUTONOMY.ENABLED true):
+    // without ADRIANO_AUTONOMY_BRIDGE the autonomy node never speaks after a restart from here (2026-12-02).
     stt:              { host: 'vision', pkg: 'alterego_conversation', launch: 'speech2text_multilang.launch',
+                        env: 'ADRIANO_AUTONOMY_BRIDGE=1',
                         nodes: ['/speech2text'] }
 };
 
@@ -218,7 +221,7 @@ async function restartGroup(id) {
     await sleep(2000);
 
     // 3. Start it again, detached, exactly like the main webapp does (same launch file)
-    const launchCmd = 'roslaunch ' + g.pkg + ' ' + g.launch + (g.version ? ' AlterEgoVersion:=' + version : '');
+    const launchCmd = (g.env ? g.env + ' ' : '') + 'roslaunch ' + g.pkg + ' ' + g.launch + (g.version ? ' AlterEgoVersion:=' + version : '');
     const logName = 'troubleshoot-' + id + '.log';
     if (g.host === 'base') {
         await sshExec('mkdir -p /tmp/troubleshoot; setsid nohup bash -c \'' + rosEnvBase() + '; ' + launchCmd +
