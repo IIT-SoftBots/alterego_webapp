@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<title>Adriano · tutte le schermate (480×800)</title>
+<!--
+  Developer page, not used by the robot: every screen of the webapp side by side, live, at the robot's 480x800.
+  Each frame is the real index.html; this page only opens the right panel inside it and fakes /api/activity for
+  the lock-screen states. Edit css/main.css, components/*.html or js/*.js and the frames reload by themselves.
+  Open: http://localhost:8080/galleria.html   (one screen big: click its title)
+-->
+<style>
+  :root { --scale: .5; }
+  body { margin: 0; background: #111827; color: #e5e7eb; font: 14px/1.4 Ubuntu, "Segoe UI", Arial, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+           padding: 10px 18px; background: #1f2937; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+  header h1 { font-size: 17px; margin: 0 12px 0 0; }
+  header label { display: flex; align-items: center; gap: 6px; }
+  header button { background: #374151; color: #fff; border: 0; border-radius: 8px; padding: 7px 14px; cursor: pointer; font: inherit; }
+  header .stato { margin-left: auto; color: #9ca3af; }
+  main { display: flex; flex-wrap: wrap; gap: 22px; padding: 20px; }
+  figure { margin: 0; }
+  figcaption { margin-bottom: 6px; font-weight: 700; cursor: pointer; }
+  figcaption small { font-weight: 400; color: #9ca3af; margin-left: 6px; }
+  .frame { width: calc(480px * var(--scale)); height: calc(800px * var(--scale)); overflow: hidden; border-radius: 10px;
+           background: #000; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+  iframe { width: 480px; height: 800px; border: 0; transform: scale(var(--scale)); transform-origin: 0 0; display: block; }
+  .big { position: fixed; inset: 0; z-index: 10; background: rgba(0,0,0,.85); display: none; align-items: center; justify-content: center; }
+  .big.open { display: flex; }
+  .big iframe { transform: none; width: min(480px, 100vw); height: min(800px, 100vh); box-shadow: 0 0 0 2px #4b5563; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Adriano · tutte le schermate a 480×800</h1>
+  <label>Dimensione <input id="zoom" type="range" min="0.3" max="1" step="0.05" value="0.5"> <span id="zoomVal">50%</span></label>
+  <label><input id="auto" type="checkbox" checked> Aggiorna da sola quando cambio i file</label>
+  <button id="reload">Ricarica tutto</button>
+  <span class="stato" id="stato"></span>
+</header>
+<main id="grid"></main>
+<div class="big" id="big"></div>
+
+<script>
+// ---- the screens: name, note, what to open inside the real page ----
+const SCREENS = [
+  { id: 'home',      name: 'Home',                     note: 'schermata principale',        open: w => unlock(w) },
+  { id: 'lock-off',  name: 'Blocco · spento',          note: 'tocca 3 volte per sbloccare', activity: {} },
+  { id: 'lock-move', name: 'Blocco · sta andando',     note: 'tour verso Mostra 2',         activity: { tour: { state: 'NAVIGATING', station: 'Mostra2' } } },
+  { id: 'lock-dwell',name: 'Blocco · arrivato',        note: 'fermo a Mostra 1',            activity: { tour: { state: 'DWELL', station: 'Mostra1', dwell_left: 240 } } },
+  { id: 'lock-talk', name: 'Blocco · parla',           note: 'speaking',                    activity: { speaking: true, tour: { state: 'DWELL', station: 'Mostra1' } } },
+  { id: 'lock-think',name: 'Blocco · pensa',           note: 'thinking',                    activity: { thinking: true } },
+  { id: 'lock-nav',  name: 'Blocco · Navigazione',     note: 'goal diretto, non il tour',   activity: { tour: { state: 'STOPPED', reason: 'operator' }, drive: { target: 'Mostra1', active: true, ended: false } } },
+  { id: 'lock-home', name: 'Blocco · torna a casa',    note: 'Torna in base / GO_HOME',     activity: { tour: { state: 'GO_HOME', station: 'Mostra2' } } },
+  { id: 'lock-done', name: 'Blocco · giro finito',     note: '',                            activity: { tour: { state: 'STOPPED', reason: 'tour_complete' } } },
+  { id: 'menu',      name: 'Menu tecnico',             note: '3 tocchi sul titolo',         open: w => { unlock(w); show(w, '#popupOverlay', 'block'); show(w, '#popup', 'block'); } },
+  { id: 'set-gen',   name: 'Impostazioni · Generale',  note: 'Menu tecnico',                open: w => settings(w, 'generale') },
+  { id: 'set-mov',   name: 'Impostazioni · Movimento', note: 'Menu tecnico',                open: w => settings(w, 'movimento') },
+  { id: 'set-com',   name: 'Impostazioni · Comunicazione', note: 'Menu tecnico',            open: w => settings(w, 'comunicazione') },
+  { id: 'set-aut',   name: 'Impostazioni · Autonomia', note: 'Menu tecnico',                open: w => settings(w, 'autonomia') },
+  { id: 'nav-panel', name: 'Navigazione (pannello)',   note: 'Menu tecnico › Navigazione',  open: w => { unlock(w); fillNav(w); w.document.getElementById('navPanel').classList.add('open'); } },
+  { id: 'nav-quick', name: 'Navigazione · Dove vado?', note: 'bottone sotto lo stato',      open: w => { unlock(w); whereTo(w); } },
+  { id: 'status',    name: 'Status',                   note: 'Menu tecnico (vuoto senza robot)', open: w => { unlock(w); w.document.getElementById('statusPanel').classList.add('open'); } },
+  { id: 'controlla', name: 'Controlla Adriano',        note: 'senza robot: errore di comunicazione', open: w => { unlock(w); w.document.getElementById('debugBtn').click(); } },
+  { id: 'volume',    name: 'Volume',                   note: 'bottone altoparlante',        open: w => { unlock(w); show(w, '#popupOverlay', 'block'); show(w, '#popupVolume', 'block'); } },
+  { id: 'maint',     name: 'Manutenzione',             note: 'Menu tecnico › Manutenzione', open: w => { unlock(w); show(w, '#maintenanceOverlay', 'flex'); w.setInterval(() => show(w, '#maintenanceOverlay', 'flex'), 300); } },   // updateUI hides it without the server's maintenance flag
+];
+
+// ---- helpers run inside a frame ----
+const show = (w, sel, disp) => { const e = w.document.querySelector(sel); if (e) e.style.display = disp; };
+const unlock = w => show(w, '#unlockOverlay', 'none');
+function settings(w, tab) {
+  unlock(w);
+  const d = w.document;
+  d.getElementById('settingsPanel').classList.add('open');
+  d.querySelectorAll('#settingsPanel .sg-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
+  d.querySelectorAll('#settingsPanel .sg-section').forEach(s => s.classList.toggle('active', s.dataset.section === tab));
+}
+function fillNav(w) {   // the real lists are filled by settingsPanel.js; without the server they may be empty
+  const d = w.document, t = d.getElementById('navTargets'), l = d.getElementById('navLocTargets');
+  if (t && !t.children.length) t.innerHTML = '<button class="sg-action">Mostra1</button><button class="sg-action">DockStation</button>';
+  if (l && !l.children.length) l.innerHTML = '<button class="sg-action">Sono a Mostra1</button><button class="sg-action">Sono a DockStation</button>';
+}
+async function whereTo(w) {   // same popup as js/navigation.js choose() (that one needs a started robot): same places
+  const { NAVIGATION_TARGETS } = await import('./js/constants.js');
+  const places = [...NAVIGATION_TARGETS.filter(t => t !== 'DockStation').map(t => [t.replace(/^([A-Za-z]+)(\d+)$/, '$1 $2'), 'fa-location-dot', '']),
+                  ['Casa', 'fa-house', ' home']];
+  w.Swal.fire({ title: 'Dove vado?', showConfirmButton: false, showCancelButton: true, cancelButtonText: 'Chiudi',
+    customClass: { popup: 'nav-popup' }, animation: false,
+    html: '<div class="nav-grid">' + places.map(p => `<button type="button" class="nav-place${p[2]}"><i class="fas ${p[1]}"></i><span>${p[0]}</span></button>`).join('') + '</div>' });
+}
+
+// ---- frames ----
+const grid = document.getElementById('grid');
+const frames = [];
+for (const s of SCREENS) {
+  const fig = document.createElement('figure');
+  fig.innerHTML = `<figcaption title="Apri grande">${s.name}<small>${s.note}</small></figcaption><div class="frame"><iframe loading="eager"></iframe></div>`;
+  const iframe = fig.querySelector('iframe');
+  fig.querySelector('figcaption').onclick = () => openBig(s);
+  grid.appendChild(fig);
+  frames.push({ s, iframe });
+}
+// (WATCH / EXTRA are defined further down; this runs after the whole script)
+setTimeout(reloadAll, 0);
+
+function load(iframe, s) {
+  iframe.onload = () => prepare(iframe.contentWindow, s);
+  iframe.src = 'index.html?galleria=' + s.id + '&t=' + Date.now();
+}
+
+function prepare(w, s) {
+  // fake /api/activity (lock screen text) and keep the other API calls quiet
+  const realFetch = w.fetch.bind(w);
+  w.fetch = (url, opts) => String(url).includes('/api/activity')
+    ? Promise.resolve(new w.Response(JSON.stringify(s.activity || {}), { headers: { 'Content-Type': 'application/json' } }))
+    : realFetch(url, opts);
+  // fresh CSS every time (python http.server lets the browser cache it)
+  w.document.querySelectorAll('link[rel=stylesheet][href^="css/"]').forEach(l => l.href = l.getAttribute('href').split('?')[0] + '?t=' + Date.now());
+  // wait until the components are in the page, then open the screen
+  let tries = 0;
+  const tick = () => {
+    const ready = w.document.getElementById('popup') && w.document.getElementById('settingsPanel') && w.document.getElementById('debugBtn');
+    if (!ready && tries++ < 50) return setTimeout(tick, 100);
+    setTimeout(() => { try { if (s.open) s.open(w); } catch (e) { console.warn(s.id, e); } }, 350);
+  };
+  tick();
+}
+
+function openBig(s) {
+  const big = document.getElementById('big');
+  big.innerHTML = '<iframe></iframe>';
+  big.classList.add('open');
+  load(big.querySelector('iframe'), s);
+  big.onclick = e => { if (e.target === big) { big.classList.remove('open'); big.innerHTML = ''; } };
+}
+
+async function reloadAll() {
+  // refresh the browser cache first: modules imported by the frames would otherwise come from the old copy
+  await Promise.all(WATCH.concat(EXTRA).map(f => fetch(f, { cache: 'reload' }).catch(() => {})));
+  frames.forEach(f => load(f.iframe, f.s));
+  document.getElementById('stato').textContent = 'aggiornato alle ' + new Date().toLocaleTimeString('it-IT');
+}
+document.getElementById('reload').onclick = reloadAll;
+
+const zoom = document.getElementById('zoom');
+zoom.oninput = () => { document.documentElement.style.setProperty('--scale', zoom.value); document.getElementById('zoomVal').textContent = Math.round(zoom.value * 100) + '%'; };
+
+// ---- reload by itself when a file of the webapp changes (Last-Modified of the files below) ----
+const EXTRA = ['js/api.js', 'js/workflow.js', 'js/fitText.js', 'js/settings.js', 'js/batterymonitor.js', 'js/websocket.js',
+  'js/handlerButtonClick/handleMainButtonClick.js', 'js/handlerButtonClick/handleSecondButtonClick.js', 'js/handlerButtonClick/handleAdminMenuButtonClick.js'];
+const WATCH = ['index.html', 'css/main.css', 'js/stage.js', 'js/main.js', 'js/activity.js', 'js/navigation.js', 'js/robotFace.js',
+  'js/utils.js', 'js/settingsPanel.js', 'js/constants.js', 'js/troubleshoot.js', 'components/button-grid.html', 'components/status-panel.html',
+  'components/settings-panel.html'];
+let stamp = null;
+async function check() {
+  if (document.getElementById('auto').checked) {
+    try {
+      const marks = await Promise.all(WATCH.map(f => fetch(f, { method: 'HEAD', cache: 'no-store' }).then(r => r.headers.get('Last-Modified') + r.headers.get('Content-Length'))));
+      const now = marks.join('|');
+      if (stamp !== null && now !== stamp) reloadAll();
+      stamp = now;
+    } catch (e) { /* server restarting */ }
+  }
+  setTimeout(check, 1500);
+}
+check();
+</script>
+</body>
+</html>
