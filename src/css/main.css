@@ -7,7 +7,7 @@ body {
     background-size: cover;
     background-repeat: no-repeat;
     background-attachment: fixed;
-    min-height: calc(100 * var(--vh));
+    min-height: 100vh;
     margin: 0;
     display: flex;
     flex-direction: column;
@@ -18,7 +18,7 @@ body {
     color: rgb(55, 74, 90);
     text-align: center;
     margin: 2rem auto;
-    font-size: clamp(2rem, calc(4 * var(--vw)), 3rem);
+    font-size: clamp(2rem, 4vw, 3rem);
     font-weight: 600;
     width: 100%;
     padding: 0 1rem;
@@ -41,7 +41,7 @@ body {
     justify-content: center; /* Aggiunto per centramento verticale */
     padding: 1rem;          /* Ridotto padding */
     width: 100%;
-    min-height: calc(60 * var(--vh));      /* Aggiunto per bilanciare lo spazio verticale */
+    min-height: 60vh;      /* Aggiunto per bilanciare lo spazio verticale */
     max-width: 1000px;     /* Ridotto per un layout più compatto */
     margin: 0 auto;
     box-sizing: border-box;
@@ -52,7 +52,7 @@ body {
     /* grid-template-columns: repeat(2, 1fr);
     grid-template-rows: repeat(2, 1fr); */
     gap: 1.8rem;           /* Ridotto gap */
-    width: calc(80 * var(--vw));          /* Ridotto da calc(90 * var(--vw)) a calc(80 * var(--vw)) */
+    width: 80vw;          /* Ridotto da 90vw a 80vw */
     max-width: 600px;     /* Ridotto da 800px */
     aspect-ratio: 1;
     margin: 0 auto;
@@ -73,7 +73,7 @@ body {
     align-items: center;
     justify-content: center;
     transition: all 0.3s ease;
-    font-size: clamp(1.5rem, calc(5 * var(--vw)), 2.0rem); 
+    font-size: clamp(1.5rem, 5vw, 2.0rem); 
     color: white;
     box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
     box-sizing: border-box;
@@ -88,7 +88,7 @@ body {
     cursor: not-allowed;
 }
 .control-button i {
-    font-size: clamp(2.0rem, calc(10 * var(--vw)), 2.5rem); /* Ridotto da 1.5rem, calc(5 * var(--vw)), 2.5rem */
+    font-size: clamp(2.0rem, 10vw, 2.5rem); /* Ridotto da 1.5rem, 5vw, 2.5rem */
     margin-bottom: 0.3rem; /* Ridotto margin */
 }
 
@@ -208,7 +208,7 @@ body {
     background-color: white;
     border-radius: 0.5rem;
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-    width: calc(90 * var(--vw));  /* Usa la stessa larghezza della griglia */
+    width: 90vw;  /* Usa la stessa larghezza della griglia */
     max-width: 800px; /* Usa lo stesso max-width della griglia */
     margin: 2rem auto 0;
     box-sizing: border-box;
@@ -272,9 +272,9 @@ body {
 
 /* Media Queries */
 
-@media all {   /* was (max-width: 768px): the page is always 480x800 (stage below) */
+@media screen and (max-width: 768px) {
     .button-grid {
-        width: calc(90 * var(--vw));
+        width: 90vw;
         gap: 0.8rem;
     }
     
@@ -283,7 +283,7 @@ body {
     }
 }
 
-@media all {   /* was (max-width: 480px): the page is always 480x800 (stage below) */
+@media screen and (max-width: 480px) {
     .button-grid {
         gap: 0.5rem;
     }
@@ -293,14 +293,14 @@ body {
     }
     
     .control-button i {
-        font-size: clamp(1rem, calc(3 * var(--vw)), 1.5rem);
+        font-size: clamp(1rem, 3vw, 1.5rem);
     }
 }
 /* ===== TEST COPY: pulsante "Controlla il robot" e finestra di controllo ===== */
 .debug-button {
     width: 100%; min-height: 72px; margin-top: 16px; padding: 0 20px; box-sizing: border-box;
     border: none; border-radius: 15px; background: #4f6e90; color: #fff;
-    font-size: clamp(1.3rem, calc(4 * var(--vw)), 1.8rem); font-weight: 700; cursor: pointer;
+    font-size: clamp(1.3rem, 4vw, 1.8rem); font-weight: 700; cursor: pointer;
     display: flex; align-items: center; justify-content: center; gap: 16px;
     box-shadow: 0 4px 6px rgba(0,0,0,.15); transition: background .2s ease, transform .1s ease;
 }
@@ -315,11 +315,11 @@ body {
 /* loading overlay with a sentence */
 .loading-overlay { flex-direction: column; gap: 20px; }
 .loading-overlay .loading-spinner { width: 70px; height: 70px; border-width: 7px; }
-.loading-text { color: #fff; font: 700 clamp(1.2rem, calc(4 * var(--vw)), 1.8rem) sans-serif; text-align: center; padding: 0 20px;
+.loading-text { color: #fff; font: 700 clamp(1.2rem, 4vw, 1.8rem) sans-serif; text-align: center; padding: 0 20px;
     text-shadow: 0 2px 4px rgba(0,0,0,.4); }
 .ts-popup .swal2-title { font-size: 34px !important; }
 .ts-popup .swal2-confirm { font-size: 24px !important; padding: 14px 40px !important; border-radius: 12px !important; }
-.ts-wrap { text-align: left; max-height: calc(68 * var(--vh)); overflow-y: auto; }
+.ts-wrap { text-align: left; max-height: 68vh; overflow-y: auto; }
 .ts-summary { border-radius: 14px; padding: 18px 20px; font-size: 24px; font-weight: 700; margin-bottom: 16px; line-height: 1.35; }
 .ts-summary.ok   { background: #dcfce7; color: #166534; }
 .ts-summary.ko   { background: #fee2e2; color: #991b1b; }
@@ -354,24 +354,24 @@ body {
 /* TEST COPY: robot name under the logo */
 .robot-name {
     text-align: center; margin: 1.2rem auto 1rem; line-height: 1; cursor: default; user-select: none;
-    font: 800 clamp(3rem, calc(10 * var(--vw)), 5rem) sans-serif; letter-spacing: .06em;
+    font: 800 clamp(3rem, 10vw, 5rem) sans-serif; letter-spacing: .06em;
     color: #4f6e90;
 }
 
 /* TEST COPY: header = ADRIANO (plain text, robot red) + drawing on the right; volume button moved to the left */
 .robot-header { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 0.5rem auto 0.7rem;
     user-select: none; cursor: default; }
-.robot-title { font: 800 clamp(2.4rem, calc(10 * var(--vw)), 4rem)/1 Ubuntu, "Segoe UI", Arial, sans-serif; letter-spacing: .1em; color: #d7263d; }
+.robot-title { font: 800 clamp(2.4rem, 10vw, 4rem)/1 Ubuntu, "Segoe UI", Arial, sans-serif; letter-spacing: .1em; color: #d7263d; }
 /* "ADRIANO" title image (replaces the text title); shrinks so it fits next to the robot drawing */
-.robot-title-img { display: block; width: clamp(200px, calc(62 * var(--vw)), 420px); min-width: 0; flex: 0 1 auto; height: auto; -webkit-user-drag: none; }
-.robot-pic { display: block; height: clamp(80px, calc(19 * var(--vw)), 130px); width: auto; -webkit-user-drag: none; }
+.robot-title-img { display: block; width: clamp(200px, 62vw, 420px); min-width: 0; flex: 0 1 auto; height: auto; -webkit-user-drag: none; }
+.robot-pic { display: block; height: clamp(80px, 19vw, 130px); width: auto; -webkit-user-drag: none; }
 .volume-overlay { right: auto !important; left: 0; margin-left: 10px !important; margin-right: 0 !important; }
 
 /* TEST COPY: "Adriano" lettering image at the top */
-.robot-wordmark { display: block; width: clamp(160px, calc(46 * var(--vw)), 340px); height: auto; margin: 0.8rem auto 0.6rem; user-select: none; -webkit-user-drag: none; }
+.robot-wordmark { display: block; width: clamp(160px, 46vw, 340px); height: auto; margin: 0.8rem auto 0.6rem; user-select: none; -webkit-user-drag: none; }
 
 /* TEST COPY: robot screen is 480x800 (portrait): everything must fit without scrolling */
-@media all {   /* was (max-width: 560px): the page is always 480x800 (stage below) */
+@media screen and (max-width: 560px) {
     .button-container { padding: 0.4rem 0.8rem; min-height: 0; }
     #button-grid, #status-panel { width: 100%; }
     .robot-wordmark { margin: 0.5rem auto 0.6rem; }
@@ -406,13 +406,13 @@ body {
 .maintenance-overlay i { font-size: 120px; color: #fff; background: #d7263d; border-radius: 50%; padding: 36px;
     box-shadow: 0 6px 16px rgba(0,0,0,.4); }
 .maintenance-text { background: #fff; color: #d7263d; border-radius: 20px; padding: 28px 24px; margin: 0 20px; text-align: center;
-    font: 800 clamp(2.2rem, calc(9.5 * var(--vw)), 4.6rem)/1.1 Ubuntu, "Segoe UI", Arial, sans-serif; letter-spacing: .02em; text-transform: uppercase;
+    font: 800 clamp(2.2rem, 9.5vw, 4.6rem)/1.1 Ubuntu, "Segoe UI", Arial, sans-serif; letter-spacing: .02em; text-transform: uppercase;
     box-shadow: 0 6px 16px rgba(0,0,0,.4); }
 #popupOverlay { z-index: 1001; }   /* menu backdrop above the sign, so a tap outside the menu still closes it (popups come later in the page) */
 
 /* ===== John 2026-12-01: "Controlla il robot" - wide scrollbar + up/down arrows ===== */
 .ts-scroll { display: flex; gap: 10px; align-items: stretch; }
-.ts-scroll .ts-wrap { flex: 1; min-width: 0; max-height: calc(62 * var(--vh)); overflow-y: auto; padding-right: 6px;
+.ts-scroll .ts-wrap { flex: 1; min-width: 0; max-height: 62vh; overflow-y: auto; padding-right: 6px;
 }
 /* Firefox (robot screen) only has the standard properties; Chromium uses the wider ::-webkit-scrollbar below */
 @-moz-document url-prefix() { .ts-scroll .ts-wrap { scrollbar-width: auto; scrollbar-color: #4f6e90 #e5e7eb; } }
@@ -456,12 +456,12 @@ body {
 /* ===== John 2026-12-01: lock screen says what the robot is doing ===== */
 #unlockOverlay { background: rgba(17, 24, 39, .55); }
 #unlockOverlay .lock-icon { position: absolute; top: 14px; left: 16px; font-size: 44px; color: #fff; opacity: .9; }
-.lock-activity { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(calc(88 * var(--vw)), 640px); box-sizing: border-box;
+.lock-activity { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(88vw, 640px); box-sizing: border-box;
     border-radius: 28px; padding: 34px 24px; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,.35);
     display: flex; flex-direction: column; align-items: center; gap: 14px; }
 .lock-activity .act-icon { font-size: 84px; }
-.lock-activity .act-text { font: 800 clamp(2rem, calc(9 * var(--vw)), 3.4rem)/1.15 Ubuntu, "Segoe UI", Arial, sans-serif; }
-.lock-activity .act-sub { font: 600 clamp(1.2rem, calc(5 * var(--vw)), 1.8rem)/1.2 Ubuntu, "Segoe UI", Arial, sans-serif; opacity: .85; }
+.lock-activity .act-text { font: 800 clamp(2rem, 9vw, 3.4rem)/1.15 Ubuntu, "Segoe UI", Arial, sans-serif; }
+.lock-activity .act-sub { font: 600 clamp(1.2rem, 5vw, 1.8rem)/1.2 Ubuntu, "Segoe UI", Arial, sans-serif; opacity: .85; }
 .lock-activity.tone-talk .act-icon, .lock-activity.tone-think .act-icon { animation: act-pulse 1.4s ease-in-out infinite; }
 @keyframes act-pulse { 50% { transform: scale(1.12); opacity: .75; } }
 .lock-hint { position: absolute; bottom: 22px; left: 0; right: 0; text-align: center; color: #fff; opacity: .8;
@@ -577,29 +577,18 @@ body, h1, h2, h3, h4, p, span, small, div, label, button, input, select, textare
 .lock-logos img.logo-top, .lock-logos img[alt^="Camera"] { width: 78%; max-height: 74px; margin: 0 0 4px; }
 .lock-logos img:not(.logo-top) { max-height: 40px; }
 
-/* ===== 2026-12-02: Adriano's screen is 480 x 800 portrait (3:5). =====
-   The page is always laid out at exactly 480 x 800 (the "stage") and scaled as a whole to fit any other screen,
-   so it looks the same, in proportion, on the robot, in the browser preview and on a laptop.
-   js/stage.js sets --stage-scale (1 on the robot). Viewport units are stage units: 1vw = 4.8px, 1vh = 8px. */
-:root { --stage-w: 480px; --stage-h: 800px; --vw: 4.8px; --vh: 8px; }
-html { height: 100%; overflow: hidden; background: #1f2937; }
-body {
-    position: fixed; left: 50%; top: 50%;
-    width: var(--stage-w); height: var(--stage-h); min-height: 0; overflow: hidden;
-    transform: translate(-50%, -50%) scale(var(--stage-scale, 1)); transform-origin: center;
-    background-attachment: scroll;   /* "fixed" backgrounds ignore the transform */
+/* 2026-12-02: on the robot screen (480 x 800 portrait) the main screen fills the whole height - title on top,
+   status panel at the bottom, the two big buttons share the rest (it left an empty strip of ~80 px) - and the
+   Menu tecnico (3 taps on the title) is as wide as the screen. Wider screens keep the layout as before. */
+@media screen and (max-width: 560px) {
+    .button-container { min-height: 100vh; justify-content: flex-start; padding-bottom: 0.8rem; }
+    .button-container > #button-grid { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+    #button-grid > .button-grid { flex: 1 1 auto; min-height: 0; grid-template-rows: 1fr 1fr; }
+    #button-grid > .button-grid .control-button { min-height: 0; }
+    .button-container > #status-panel { flex: 0 0 auto; }
+
+    #popup { width: calc(100% - 48px); aspect-ratio: auto; padding: 16px 20px 20px; margin: 0; }
+    #popup h3 { margin: 0 0 12px; font-size: 1.4rem; }
+    #popup .button-grid { gap: 12px; }
+    #popup .control-button { min-height: 104px; font-size: 1.7rem; }
 }
-/* SweetAlert sets body { height: auto } while a popup is open: keep the stage size */
-html body.swal2-height-auto { height: var(--stage-h) !important; }
-/* The main screen fills the whole 800 px height: title on top, status panel at the bottom,
-   the two big buttons share the space left (no empty strip at the bottom). */
-.button-container { height: 100%; min-height: 0; justify-content: flex-start; padding-bottom: 0.8rem; }
-.button-container > #button-grid { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-#button-grid > .button-grid { flex: 1 1 auto; min-height: 0; grid-template-rows: 1fr 1fr; }
-#button-grid > .button-grid .control-button { min-height: 0; }
-.button-container > #status-panel { flex: 0 0 auto; }
-/* Menu tecnico (3 taps on the title): as wide as the stage, buttons in proportion */
-#popup { width: calc(100% - 48px); aspect-ratio: auto; padding: 16px 20px 20px; margin: 0; }
-#popup h3 { margin: 0 0 12px; font-size: 1.4rem; }
-#popup .button-grid { gap: 12px; }
-#popup .control-button { min-height: 104px; font-size: 1.7rem; }
