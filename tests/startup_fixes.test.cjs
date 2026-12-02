@@ -13,7 +13,7 @@ function anyCommand(name, known = {}) {
 
 const EVENT_RE = /^([a-z]+\.)?[a-z_]{2,40}$/;  // server whitelist in src/webapp.js
 
-async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' }, stuck = new Set(),
+async function loadWorkflow({ present, masterUp = true, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' }, stuck = new Set(),
     waitReply = () => 'data: "{\\"state\\": \\"NAVIGATING\\"}"' }) {
     const log = { launches: [], events: [], popups: [], order: [], commands: [], calls: [] };
     // headIdle false: the tests written before the head controller keep face_tracking.launch (testHeadStack covers ON).
@@ -46,7 +46,8 @@ async function loadWorkflow({ present, onLaunch = () => {}, battery = {}, settin
             waitForPowerAlertTrigger: async () => true,
             showSyncedPopup: async (_ws, p) => { log.popups.push(p.title); return true; },
             targetReachedCheck: async () => true, checkNodeStatus: async () => true,
-            pingRemoteComputer: async () => true, waitForNodes, waitForNodesGone
+            pingRemoteComputer: async () => true, waitForNodes, waitForNodesGone,
+            isRosMasterUp: async () => { log.calls.push('master_check'); return masterUp; }
         },
         './batterymonitor.js': { batteryMonitor: {
             updateFSMState() {}, timerIsSet: () => false, getState: () => 0,
@@ -471,7 +472,7 @@ async function testAutonomyTour() {
     assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a', 'balance'), true);
     assert.ok(!has(w.log.launches, /autonomy\.launch/), 'balance start: no autonomy');
     assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'b'), true);
-    assert.ok(has(w.log.launches, /roslaunch adriano_autonomy autonomy\.launch args enable_social_events:=false/), 'full start: autonomy');
+    assert.ok(has(w.log.launches, /roslaunch --wait adriano_autonomy autonomy\.launch args enable_social_events:=false/), 'full start: autonomy');
 
     w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]) });
     assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'c'), true);
@@ -812,6 +813,32 @@ async function testRelocalize() {
     assert.equal(await w.wf.unstuckNavigation(ws, { pipelineState: 4, navTarget: 'Mostra1' }, R), false, 'paused: no motion');
 }
 
+// 2026-12-02: after a power cut the saved state said PAUSED; Riprendi launched speech and head with no ROS master
+// and spun for 2 minutes. Master refused: nothing is launched, the state goes to INIT and the operator is told.
+async function testNoMasterBlocksResumePauseHome() {
+    for (const [name, call, from] of [
+        ['resume', (wf, ws, st) => wf.restartFromPauseProcedures(ws, st, R), 4],
+        ['pause', (wf, ws, st) => wf.pauseProcedures(ws, st, R), 3],
+        ['home', (wf, ws, st) => wf.robotHomeClick(ws, st, R), 3]]) {
+        const w = await loadWorkflow({ present: new Set(), masterUp: false, autonomy: true });
+        const state = { pipelineState: from, startMode: 'full', isPowered: true, isRunning: true };
+        const sent = [];
+        const ws = { send: m => sent.push(JSON.parse(m)) };
+        assert.equal(await call(w.wf, ws, state), false, `${name}: refused`);
+        assert.equal(state.pipelineState, 0, `${name}: back to INIT`);
+        assert.equal(state.isPowered, false, `${name}: not powered`);
+        assert.equal(w.log.launches.length + w.log.commands.length, 0, `${name}: nothing launched or sent`);
+        assert.ok(w.log.events.some(e => e.event === `${name}.blocked` && e.stage === 'ros_master'), `${name}: logged`);
+        assert.ok(w.log.popups.includes('Adriano non è attivo'), `${name}: operator told`);
+        assert.ok(sent.some(m => m.data && m.data.pipelineState === 0), `${name}: INIT sent to the server`);
+    }
+    // Unknown (base booting, Wi-Fi): the resume runs as before.
+    const present = new Set([TTS, STT]);
+    const w = await loadWorkflow({ present, masterUp: null, onLaunch: relaunching(present) });
+    assert.equal(await w.wf.restartFromPauseProcedures({ send() {} }, { pipelineState: 4, startMode: 'full' }, R), true);
+    assert.ok(w.log.calls.includes('master_check'));
+}
+
 // A hung await leaves the event loop empty and node exits 0: fail unless the end is reached.
 process.exitCode = 1;
 (async () => {
@@ -820,6 +847,7 @@ process.exitCode = 1;
     await testStillMissingBlocksWorkMode();
     await testResumeStaysPaused();
     await testPauseLifecycle();
+    await testNoMasterBlocksResumePauseHome();
     await testResumeWaitsForAutonomy();
     await testOptionalNodesDoNotAbort();
     await testLaunchOutputGoesToFile();

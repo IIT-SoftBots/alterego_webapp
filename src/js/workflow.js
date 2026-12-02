@@ -1,4 +1,4 @@
-import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer, waitForNodes, waitForNodesGone} from './api.js';
+import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer, waitForNodes, waitForNodesGone, isRosMasterUp} from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE, AUTONOMY, HEAD_STACK, NAVIGATION_TARGETS, NAVIGATION_POSES } from './constants.js';
 import { showLoading, updateUI } from './utils.js';
@@ -290,7 +290,7 @@ export async function startAutonomy(robotName, attemptId, head = false) {
         `timeout 3 rostopic echo -n1 ${r}/move_base/status >/dev/null 2>&1`].join(' && ');
     logStartupEvent(attemptId, 'startup.service', { stage: 'autonomy', outcome: 'dispatched' });
     sendLocalCommand(`${AUTONOMY_SETUP()} && export ROBOT_NAME=${robotName} && ` + waitThen(ready,
-        toLog('autonomy', `roslaunch adriano_autonomy autonomy.launch ${AUTONOMY.ARGS} enable_social_events:=${AUTONOMY.WAVE} enable_head_sorry:=${head} enable_head_idle_looks:=${head}`), 'autonomy'),
+        toLog('autonomy', `roslaunch --wait adriano_autonomy autonomy.launch ${AUTONOMY.ARGS} enable_social_events:=${AUTONOMY.WAVE} enable_head_sorry:=${head} enable_head_idle_looks:=${head}`), 'autonomy'),
         { attemptId, stage: 'autonomy' });
 
     if (!AUTONOMY.WAVE) return;
@@ -299,7 +299,7 @@ export async function startAutonomy(robotName, attemptId, head = false) {
         `timeout 3 bash -c "</dev/tcp/${AUTONOMY.FRAME_HOST}/${AUTONOMY.FRAME_PORT}" 2>/dev/null`].join(' && ');
     logStartupEvent(attemptId, 'startup.service', { stage: 'wave_detector', outcome: 'dispatched' });
     sendLocalCommand(`${AUTONOMY_SETUP()} && export ROBOT_NAME=${robotName} && ` + waitThen(waveReady,
-        toLog('wave_detector', `roslaunch adriano_autonomy wave_detection.launch enable:=true camera_frame:=zed_left_672x376 host:=${AUTONOMY.FRAME_HOST} port:=${AUTONOMY.FRAME_PORT}`), 'wave detector'),
+        toLog('wave_detector', `roslaunch --wait adriano_autonomy wave_detection.launch enable:=true camera_frame:=zed_left_672x376 host:=${AUTONOMY.FRAME_HOST} port:=${AUTONOMY.FRAME_PORT}`), 'wave detector'),
         { attemptId, stage: 'wave_detector' });
 }
 
@@ -313,7 +313,7 @@ export async function stopAutonomy(robotName, keepNode = false) {
     const r = `/${robotName}`;
     // The second pkill: a launch still waiting for its inputs (waitThen, up to 120 s) is a bash loop that ignores
     // SIGINT; left alive it would start the node after the pause (found by the sim, 2026-12-01). SIGTERM ends it.
-    const kill = keepNode ? '' : `sleep 2; rosnode kill ${AUTONOMY.NODE} ${r}${AUTONOMY.DETECTOR}; pkill -INT -f "[r]oslaunch adriano_autonomy"; ` +
+    const kill = keepNode ? '' : `sleep 2; rosnode kill ${AUTONOMY.NODE} ${r}${AUTONOMY.DETECTOR}; pkill -INT -f "[r]oslaunch (--wait )?adriano_autonomy"; ` +
         `pkill -TERM -f "[s]eq 120.*roslaunch adriano_autonomy"; `;
     sendLocalCommand(`${AUTONOMY_SETUP()} && timeout 5 rostopic pub -1 ${r}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: stop"; ` +
         `timeout 5 rosservice call ${AUTONOMY.NODE}/enable_engagement false; ${kill}true`);
@@ -1142,6 +1142,7 @@ export async function robotPowerOffClick(ws, state, do_check = true, attemptId =
 // the autonomy tour's own return home (checkTourHome). The webapp never starts a go-home at the end of a tour:
 // with AUTONOMY.ENABLED the final return belongs to the autonomy tour program (owner, 2026-11-30).
 export async function robotHomeClick(ws, state, robotName, { sendDock = true, battery = false } = {}) {
+    if (!(await masterReadyOrReset(ws, state, newStartupAttemptId(), 'home'))) return false;
     cancelTourStart();   // a waiting tour start sends no further "start"
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
@@ -1157,9 +1158,33 @@ export async function robotHomeClick(ws, state, robotName, { sendDock = true, ba
 
 }
 
+// Riprendi / Pausa / Torna in base need the ROS master that only Avvia starts. 2026-12-02: after a power cut the
+// saved state still said PAUSED, Riprendi launched speech and head with no master and spun for 2 minutes.
+// Master refused: nothing is launched, the state goes back to INIT (Avvia) and the operator is told. Unknown
+// (null: base booting, network) does not block: the procedure runs as before.
+async function masterReadyOrReset(ws, state, attemptId, action) {
+    const up = await isRosMasterUp();
+    if (up !== false) return true;
+    logStartupEvent(attemptId, `${action}.blocked`, { stage: 'ros_master', outcome: 'failed', pipelineState: state.pipelineState });
+    stopPowerMonitor();
+    cancelTourStart();
+    state.isPowered = false;
+    state.isRunning = false;
+    state.startFailed = false;
+    ws.send(JSON.stringify({ type: 'stateUpdate', data: { isPowered: false, isRunning: false, startFailed: false } }));
+    updatePipelineState(ws, state, STATE.INIT);
+    showSyncedPopup(ws, {
+        title: 'Adriano non è attivo',
+        text: 'Il sistema di Adriano è spento (per esempio dopo un riavvio). Premi "Avvia" per farlo ripartire.',
+        icon: 'warning'
+    });
+    return false;
+}
+
 export async function restartFromPauseProcedures(ws, state, robotName) {
     const attemptId = newStartupAttemptId();
     logStartupEvent(attemptId, 'resume.begin', { pipelineState: state.pipelineState, detail: `mode=${state.startMode}` });
+    if (!(await masterReadyOrReset(ws, state, attemptId, 'resume'))) return false;
     await loadSettings();
     const noMotion = state.startMode === 'static';
     const mode = state.startMode || 'full';
@@ -1220,7 +1245,7 @@ const RESUME_AUTONOMY_MS = 60000;
 // pgrep -f regex on the vision PC; one bracketed letter each (see waitForNodesGone).
 // Only node programs (*.py) count: the webapp's own "rostopic echo /<robot>/speech2text" listener matched the old pattern
 // and made Pausa fail (owner 2026-12-01 15:23, "Pausa non completata").
-const PAUSE_PROCS = '[s]peech2text[^ ]*[.]py|[t]ext2speech[^ ]*[.]py|[a]utonomy_node|[s]ocial_gesture_detector|[r]oslaunch adriano_autonomy';
+const PAUSE_PROCS = '[s]peech2text[^ ]*[.]py|[t]ext2speech[^ ]*[.]py|[a]utonomy_node|[s]ocial_gesture_detector|[r]oslaunch (--wait )?adriano_autonomy';
 const pauseNodes = robotName => [`/${robotName}/speech2text`, `/${robotName}/text2speech`,
     ...(AUTONOMY.ENABLED ? [AUTONOMY.NODE, `/${robotName}${AUTONOMY.DETECTOR}`] : [])];
 
@@ -1228,6 +1253,8 @@ const pauseNodes = robotName => [`/${robotName}/speech2text`, `/${robotName}/tex
 export async function pauseProcedures(ws, state, robotName) {
     const attemptId = newStartupAttemptId();
     logStartupEvent(attemptId, 'pause.begin', { pipelineState: state.pipelineState, detail: `mode=${state.startMode}` });
+    // false = not paused; the caller then reads pipelineState (INIT here) and shows Avvia.
+    if (!(await masterReadyOrReset(ws, state, attemptId, 'pause'))) return false;
     // Speech first, not awaited, so the autonomy stop below is not delayed: a live speech2text beeps on "Adriano".
     const killSpeech = () => sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.KILL_SPEECH}`,
         { attemptId, stage: 'kill_speech' });
