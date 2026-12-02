@@ -314,7 +314,7 @@ export async function stopAutonomy(robotName, keepNode = false) {
     // The second pkill: a launch still waiting for its inputs (waitThen, up to 120 s) is a bash loop that ignores
     // SIGINT; left alive it would start the node after the pause (found by the sim, 2026-12-01). SIGTERM ends it.
     const kill = keepNode ? '' : `sleep 2; rosnode kill ${AUTONOMY.NODE} ${r}${AUTONOMY.DETECTOR}; pkill -INT -f "[r]oslaunch (--wait )?adriano_autonomy"; ` +
-        `pkill -TERM -f "[s]eq 120.*roslaunch adriano_autonomy"; `;
+        `pkill -TERM -f "[s]eq 120.*roslaunch (--wait )?adriano_autonomy"; `;   // --wait since 2026-12-02: the old pattern no longer matched
     sendLocalCommand(`${AUTONOMY_SETUP()} && timeout 5 rostopic pub -1 ${r}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: stop"; ` +
         `timeout 5 rosservice call ${AUTONOMY.NODE}/enable_engagement false; ${kill}true`);
     await new Promise(r => setTimeout(r, keepNode ? 2000 : 4000));

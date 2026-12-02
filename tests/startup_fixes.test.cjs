@@ -467,6 +467,16 @@ async function testAutonomyTour() {
     assert.ok(w.log.launches.every(c => !c.includes("'")), 'no single quote in local commands');
     await w.wf.pauseProcedures({ send() {} }, state, R);
     assert.ok(has(w.log.launches, /tour\/command std_msgs\/String "data: stop".*rosnode kill \/adriano_autonomy/), 'pause stops the tour and the node');
+    // the pkill patterns of the pause must still find the launches now that they run with "roslaunch --wait" (2026-12-02)
+    {
+        const stop = w.log.launches.find(c => /rosnode kill \/adriano_autonomy/.test(c));
+        const pats = [...stop.matchAll(/pkill -(?:INT|TERM) -f "([^"]+)"/g)].map(m => new RegExp(m[1]));
+        const waiting = 'bash -c for i in $(seq 120); do x && break; sleep 1; done; if x; then roslaunch --wait adriano_autonomy autonomy.launch; fi';
+        const running = '/usr/bin/python3 /opt/ros/noetic/bin/roslaunch --wait adriano_autonomy autonomy.launch';
+        assert.equal(pats.length, 2, 'pause has the SIGINT and the SIGTERM pkill');
+        assert.ok(pats[0].test(running), 'SIGINT pattern finds a running roslaunch --wait');
+        assert.ok(pats[1].test(waiting), 'SIGTERM pattern finds a launch still waiting for its inputs');
+    }
 
     w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), autonomy: true });
     assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a', 'balance'), true);
