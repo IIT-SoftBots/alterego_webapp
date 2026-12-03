@@ -1055,7 +1055,7 @@ export async function standUpProcedures(ws, robotName, attemptId, { navigation =
     }
 
     // Autonomy last, full mode only: it waits on the vision for scan, head yaw, speech2text and move_base before it starts.
-    lastTourStatus = null; tourHomeDeadline = null; tourHomeDone = false;
+    lastTourStatus = null; tourHomeDeadline = null; tourHomeDone = false; tourHomeRetry = false;
     await startAutonomy(robotName, attemptId, headStackOn('full'));
 
     return true;
@@ -1607,7 +1607,7 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
 
     // Autonomy again, full start only (it waits for its inputs on the vision; the tour stays idle until a new "start")
     if (autonomyRuns) {
-        lastTourStatus = null; tourHomeDone = false;
+        lastTourStatus = null; tourHomeDone = false; tourHomeRetry = false;
         await startAutonomy(robotName, attemptId, headStackOn(mode));
         // Spinner until the node (and the wave detector) run. Measured 2026-12-01: the node was up 7 s after dispatch.
         // A miss does not keep the robot paused (speech works); it is logged and shown.

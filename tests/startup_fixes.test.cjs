@@ -1868,6 +1868,33 @@ async function testHomeFailedEchoIgnored() {
     assert.ok(!w.log.launches.slice(n).some(c => /launch_tts|ego_speech/.test(c)), 'no TTS launch, no line after the tap');
 }
 
+// Review round 4 (item 5 follow-up): the busy retry flag must not survive into a new start or a Riprendi, where a
+// latched HOME from before must not dock again (2026-12-01).
+async function testTourHomeRetryResetOnRestart() {
+    const ws = { send() {} };
+    let release, checks = 0;
+    const tourOut = { value: tourMsg({ state: 'NAVIGATING', go_home: null }) };
+    const AUTO = '/adriano_autonomy';
+    const present = new Set([TTS, STT, '/rosout', `/${R}/move_base`, `/${R}/navigation`, AUTO]);
+    const w = await loadWorkflow({ present, onLaunch: relaunching(present), autonomy: true, tourOut,
+        battery: { getPowerAlert: () => false, getNeedCharge: () => false },
+        api: { isRosMasterUp: () => ++checks === 1 ? new Promise(r => { release = r; }) : Promise.resolve(true), targetReachedCheck: async () => true } });
+    const state = { pipelineState: 3, startMode: 'full' };
+    await w.wf.checkTourHome(ws, state, R, 1e12);                       // NAVIGATING
+    const pause = w.wf.pauseProcedures(ws, state, R);                   // its master check is still running
+    await waitFor(() => !!release);
+    tourOut.value = tourMsg({ state: 'HOME', reason: 'tour_go_home_end', go_home: 'tour_go_home_end' });
+    await w.wf.checkTourHome(ws, state, R, 2e12);                       // tour return -> busy
+    await new Promise(r => setTimeout(r, 30));
+    assert.ok(w.log.events.some(e => e.event === 'home.busy'), 'tour-return docking refused as busy');
+    release(true); await pause;                                          // the pause completes (PAUSED)
+    assert.equal(await w.wf.restartFromPauseProcedures(ws, state, R), true, 'Riprendi');   // new autonomy, latched HOME still there
+    const before = w.log.events.filter(e => e.event === 'tour.home').length;
+    await w.wf.checkTourHome(ws, state, R, 3e12);
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(w.log.events.filter(e => e.event === 'tour.home').length, before, 'after Riprendi: the latched HOME does not dock');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1886,7 +1913,7 @@ const TESTS = [
     testLowBatteryHomeRetriedAfterBusy, testMaintenanceMode,
     testAutoPowerOffNeedsFreshReading, testHomeCancelledNoRetry,
     testHomingRetryKeepsHoming, testNoAutoHomeAfterAcknowledgedFailure,
-    testTourHomeRetriedAfterBusy, testHomeFailedEchoIgnored
+    testTourHomeRetriedAfterBusy, testHomeFailedEchoIgnored, testTourHomeRetryResetOnRestart
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
