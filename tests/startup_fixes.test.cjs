@@ -691,6 +691,7 @@ async function testTourAutostart() {
     assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'a'), true);
     await waitFor(() => auto(w.log).length === 2);
     assert.equal(starts(w.log), 1, 'Start: tour started once');
+    assert.ok(!has(w.log.commands, /target_location std_msgs/), 'autostart: no startup drive, Mostra1 is the first station of the tour');
     assert.equal(state.startMode, 'tour');
     const order = w.log.order;
     assert.ok(order.indexOf('startup.complete') < order.indexOf('tour.autostart'), 'after WORK_MODE');
@@ -715,6 +716,13 @@ async function testTourAutostart() {
     await waitFor(() => auto(w.log).length > 0);
     assert.equal(starts(w.log), 0);
     assert.deepEqual(auto(w.log), ['skipped:switch_off']);
+    assert.ok(has(w.log.commands, /target_location std_msgs/), 'no autostart: the startup drive, as before');
+    // The status as rostopic echo prints it on the robot (2026-12-03 11:29): three lines.
+    const wrapped = 'x\ndata: "{\\"state\\": \\"PAUSED\\", \\"station\\": \\"Mostra1\\", \\"reason\\": \\"conversation\\", \\"\\\n' +
+        '  goal_id\\": null, \\"go_home\\": null, \\"busy\\": \\"conversation\\", \\"dwell_left\\":\\\n  \\ null}"\n---\n';
+    assert.deepEqual(w.wf.parseTourStatus(wrapped), { state: 'PAUSED', station: 'Mostra1', reason: 'conversation',
+        goal_id: null, go_home: null, busy: 'conversation', dwell_left: null });
+    assert.equal(w.wf.parseTourStatus(''), null);
     w = await loadWorkflow({ present: up(), autonomy: true });
     assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'd', 'balance'), true);
     await waitFor(() => auto(w.log).length > 0);
