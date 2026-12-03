@@ -1339,7 +1339,9 @@ async function testPowerMonitorLevels() {
     assert.equal(docks(w), 1, 'Riprendi with need_for_charge: home');
 
     // 3. Reload in WORK_MODE while the emergency is on (its change happened before the reload): stop, once.
-    for (const [from, expect] of [[1, 6], [2, 6], [3, 6], [4, 6], [5, 5], [0, 0]]) {
+    // Round 5 (item 1): ACTIVATE_ROBOT after a reload is left alone: this page never ran the start's power-on check,
+    // and Avvia with the button pressed is a designed case (testAvviaWithEmergencyPressed).
+    for (const [from, expect] of [[1, 1], [2, 6], [3, 6], [4, 6], [5, 5], [0, 0]]) {
         b = { timer: true, need: false, alert: true };
         m = mk(b);
         w = await loadWorkflow(m.opts);
@@ -1912,6 +1914,45 @@ async function testTourHomeRetryResetOnRestart() {
     assert.equal(w.log.events.filter(e => e.event === 'tour.home').length, before, 'after Riprendi: the latched HOME does not dock');
 }
 
+// Review round 5 (item 1, measured): Avvia with the emergency button still pressed is the designed case: after roscore
+// and the IMU the start shows "Premi il pulsante di emergenza per accenderla" and waits for the release. The level
+// check must not stop it in ACTIVATE_ROBOT before that. Here waitForPowerAlertTrigger behaves as the real one (popup
+// while power_alert is true, then true), not mocked to true at once.
+async function testAvviaWithEmergencyPressed() {
+    const intervals = [];
+    const b = { alert: true };
+    let w;
+    const tick = async () => { await intervals[intervals.length - 1](); await new Promise(r => setTimeout(r, 10)); };
+    w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', `/${R}/move_base`, `/${R}/navigation`]),
+        battery: { timerIsSet: () => true, getNeedCharge: () => false, getPowerAlert: () => b.alert, getStale: () => false,
+            checkNeedChargeTrigger: () => false, checkPowerAlertTrigger: () => false },
+        api: { waitForPowerAlertTrigger: async () => {
+            while (b.alert) { w.log.popups.push('Pulsante di emergenza'); await tick(); await new Promise(r => setTimeout(r, 10)); }
+            return true;
+        } },
+        globals: { setInterval: fn => { intervals.push(fn); return intervals.length; }, clearInterval() {} } });
+    const state = { pipelineState: 0, startMode: 'full' };
+    const start = w.wf.robotPowerOnClick({ send() {} }, state, R, 'a');
+    await waitFor(() => w.log.popups.length >= 3);   // the monitor ticked during the wait
+    assert.equal(state.pipelineState, 1, 'still ACTIVATE_ROBOT while the operator is asked to release the button');
+    assert.ok(!w.log.events.some(e => e.event === 'emergency.level'), 'no emergency from the level before the power-on check');
+    b.alert = false;                                 // the operator releases the button
+    assert.equal(await start, true, 'the start goes on');
+    assert.equal(state.pipelineState, 3);
+    // After the power-on check, an emergency level in ACTIVATE_ROBOT (reload / read outage) still stops the start.
+    const st2 = { pipelineState: 0, startMode: 'full' };
+    const intervals2 = [];
+    const b2 = { alert: false };
+    let w2;
+    w2 = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', `/${R}/move_base`, `/${R}/navigation`]),
+        battery: { timerIsSet: () => true, getNeedCharge: () => false, getPowerAlert: () => b2.alert, getStale: () => false,
+            checkNeedChargeTrigger: () => false, checkPowerAlertTrigger: () => false },
+        api: { handleDockingMovement: async () => { b2.alert = true; await intervals2[intervals2.length - 1](); return true; } },
+        globals: { setInterval: fn => { intervals2.push(fn); return intervals2.length; }, clearInterval() {} } });
+    await w2.wf.robotPowerOnClick({ send() {} }, st2, R, 'b');
+    assert.ok(w2.log.events.some(e => e.event === 'emergency.level'), 'after the power-on check: the level stops the start');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1930,7 +1971,8 @@ const TESTS = [
     testLowBatteryHomeRetriedAfterBusy, testMaintenanceMode,
     testAutoPowerOffNeedsFreshReading, testHomeCancelledNoRetry,
     testHomingRetryKeepsHoming, testNoAutoHomeAfterAcknowledgedFailure,
-    testTourHomeRetriedAfterBusy, testHomeFailedEchoIgnored, testTourHomeRetryResetOnRestart
+    testTourHomeRetriedAfterBusy, testHomeFailedEchoIgnored, testTourHomeRetryResetOnRestart,
+    testAvviaWithEmergencyPressed
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

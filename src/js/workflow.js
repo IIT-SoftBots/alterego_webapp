@@ -237,6 +237,7 @@ let homeRunning = 0;   // robotHomeClick in progress (button, battery or tour re
 // P0-1: after a reload the power_alert change had already happened; the first reading after the monitor starts is
 // checked as a level: the emergency is on while the state is WORK_MODE or PAUSED -> emergencyButtonPressed, once.
 let emergencyLevelPending = false;
+let powerOnChecked = false;   // this start passed checkForPowerOn (the emergency button was released)
 
 // Review defect 5: every open page ran a monitor and acted on it (two Homes, two CLEANUPs from two screens).
 // Only the kiosk page (the robot's own screen) acts; other pages only display the readings (applyPowerStatus in
@@ -268,8 +269,11 @@ async function startPowerMonitor(ws, state, robotName){
 
                 if (emergencyLevelPending && !powerStale) {
                     emergencyLevelPending = false;
-                    // Review round 4 (item 11): also during a start (ACTIVATE_ROBOT, STAND_UP): it must stop too.
-                    if (batteryMonitor.getPowerAlert() && [STATE.ACTIVATE_ROBOT, STATE.STAND_UP, STATE.WORK_MODE, STATE.PAUSED].includes(fsmState)) {
+                    // Review round 4 (item 11): also during a start, which must stop too. Round 5 (item 1): in
+                    // ACTIVATE_ROBOT only after checkForPowerOn passed: Avvia with the button still pressed is the
+                    // designed case ("Premi il pulsante di emergenza per accenderla", then the start goes on).
+                    const levelStates = [STATE.STAND_UP, STATE.WORK_MODE, STATE.PAUSED].concat(powerOnChecked ? [STATE.ACTIVATE_ROBOT] : []);
+                    if (batteryMonitor.getPowerAlert() && levelStates.includes(fsmState)) {
                         logStartupEvent(newStartupAttemptId(), 'emergency.level', { pipelineState: fsmState, detail: batteryDetail() });
                         emergencyButtonPressed(ws, state, robotName);
                         return;
@@ -708,6 +712,7 @@ async function checkForPowerOn(ws, robotName){
 }
 
 export async function activateRobotProcedures(ws, robotName, attemptId, stale = () => false) {
+    powerOnChecked = false;
     await killWaitingLaunches(attemptId);
     logStartupEvent(attemptId, 'startup.phase', { stage: 'roscore', outcome: 'dispatched' });
     const roscoreAccepted = await sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.ROSCORE}`,
@@ -746,6 +751,7 @@ export async function activateRobotProcedures(ws, robotName, attemptId, stale = 
     if (!checkPowerON) {
         return false;
     }
+    powerOnChecked = true;   // from here on an emergency level in ACTIVATE_ROBOT is a real press (power monitor)
 
     // Docking Backward
     const backwardComplete =  await handleDockingMovement(ws, robotName, "backward", 0.5, attemptId, stale);
