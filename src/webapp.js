@@ -7,8 +7,9 @@ const fs = require('fs');
 const os = require('os'); // Add os module to get system information
 
 // Importa WebSocket
-const { wss, getPageState, resetToInit, setBootIds } = require('./js/websocket');
+const { wss, getPageState, resetToInit, setBootIds, setPower } = require('./js/websocket');
 const { setupRobotHealth } = require('./robot-health');
+const { setupPowerMonitor } = require('./power-monitor');
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -220,6 +221,8 @@ function startServer() {
         setBootIds,
         log: logStartupEntry
     });
+    // Battery / emergency status for every page, also after a reload (power-monitor.js, P0-1/P0-2). Reads only.
+    setupPowerMonitor({ app, runOnBase, getState: getPageState, setPower, log: logStartupEntry });
     
     // Collegamento WebSocket al server HTTP
     server.on('upgrade', (request, socket, head) => {

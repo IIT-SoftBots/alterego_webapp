@@ -6,10 +6,10 @@ import { handleSecondButtonClick } from './handlerButtonClick/handleSecondButton
 // Importa le costanti e le funzioni utilities necessarie
 import { updateUI, loadComponent, closeAdminMenu, setVolume, closeVolumeMenu } from './utils.js';
 import { initSettingsPanel, openSettingsPanel, openStatusPanel, openNavPanel } from './settingsPanel.js';
-import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, startBatteryCheck, ownPopupAgeMs } from './api.js';
+import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, applyPowerStatus, ownPopupAgeMs } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
-import { overrideInitRobotState, restartAuto } from './workflow.js';
+import { overrideInitRobotState, restartAuto, ensurePowerMonitor } from './workflow.js';
 import { initActivity } from './activity.js';
 import { initNavigation } from './navigation.js';
 import { initTroubleshoot } from './troubleshoot.js';   // TEST COPY
@@ -59,6 +59,12 @@ function initWebSocket() {
         if (message.type === 'stateUpdate') {
             // Aggiorna lo stato locale con i nuovi dati
             const newState = message.data;
+            // Battery / emergency status read by the server every 2 s (power-monitor.js, P0-1/P0-2).
+            if ('power' in newState) applyPowerStatus(newState.power, robotName);
+            if (Object.keys(newState).length === 1 && 'power' in newState) {
+                state.power = newState.power;
+                return;   // a reading only: no popup handling (it would close a local popup every 2 s)
+            }
             Object.assign(state, newState, {
                 uiState: { ...state.uiState, ...(newState.uiState || {}) }
             });
@@ -204,6 +210,10 @@ async function initApp() {
     // Aggiorna l'interfaccia utente 
     updateUI(state);
 
+    // P0-1: after a reload nothing watched the emergency button, low battery or the tour return (the monitor
+    // started only in Avvia). One monitor; it acts on the server's battery status (levels, not only changes).
+    if ([STATE.WORK_MODE, STATE.PAUSED, STATE.DOCKED].includes(state.pipelineState)) ensurePowerMonitor(ws, state, robotName);
+
     // Probe the base over SSH every 2 s while in INIT; updateUI keeps Start disabled until it answers.
     let batteryStarted = false;
     for (;;) {
@@ -221,8 +231,7 @@ async function initApp() {
             await new Promise(r => setTimeout(r, 1000));
             console.log("Start Battery Monitoring");
             batteryMonitor.start(ws, state.pipelineState);
-            // Start checking battery
-            startBatteryCheck(robotName);
+            // The readings come from the server (stateUpdate power), not from this page's own read.
         }
         await new Promise(r => setTimeout(r, 2000));
     }

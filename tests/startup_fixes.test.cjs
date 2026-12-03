@@ -1195,6 +1195,104 @@ async function testEndOfChargeRestartDisabled() {
     assert.ok(!has(w.log.commands, /^cleanup$/), 'no CLEANUP');
 }
 
+// P0-1 / P0-2 (audit 2026-12-03). The power monitor acts on LEVELS: after a page reload (monitor started by main.js)
+// and when WORK_MODE begins with need_for_charge already true, the low-battery home runs (once); an emergency that
+// is already on after a reload in WORK_MODE / PAUSED stops the robot (once). One monitor per page.
+async function testPowerMonitorLevels() {
+    const NAV = [`/${R}/move_base`, `/${R}/navigation`];
+    const mk = (b, extra = {}) => {
+        const intervals = [], cleared = [];
+        return { intervals, cleared, opts: { present: new Set([TTS, STT, '/rosout', ...NAV]), ...extra,
+            battery: { timerIsSet: () => b.timer, getState: () => 0, checkNeedChargeTrigger: () => false, checkPowerAlertTrigger: () => false,
+                getNeedCharge: () => b.need, getPowerAlert: () => b.alert },
+            globals: { setInterval: fn => { intervals.push(fn); return intervals.length; }, clearInterval: id => cleared.push(id) } } };
+    };
+    const docks = w => w.log.commands.filter(c => /target_location.*DOCK_STATION/.test(c)).length;
+    const tick = async (m) => { await m.intervals[m.intervals.length - 1](); await new Promise(r => setTimeout(r, 30)); };
+    const ws = { send() {} };
+
+    // 1. Start while need_for_charge is already true (no change ever seen): home once WORK_MODE begins.
+    let b = { timer: true, need: true, alert: false };
+    let m = mk(b);
+    let w = await loadWorkflow(m.opts);
+    let state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'a'), true);
+    assert.equal(state.pipelineState, 3);
+    await tick(m);
+    assert.equal(docks(w), 1, 'low-battery home at WORK_MODE (level, not change)');
+    assert.ok(!has(w.log.commands, /target_location std_msgs\/String "data: '.TARGET_LOC'"/), 'no drive to Mostra1 first');
+    await tick(m); await tick(m);
+    assert.equal(docks(w), 1, 'once');
+
+    // 2. Page reload in PAUSED with need true: the monitor starts (main.js -> ensurePowerMonitor), nothing in PAUSED;
+    //    Riprendi -> WORK_MODE -> home. A second ensure does not start a second monitor.
+    b = { timer: true, need: true, alert: false };
+    m = mk(b, { onLaunch: c => { if (/launch_tts/.test(c)) w.log.order.push('tts'); } });
+    w = await loadWorkflow(m.opts);
+    state = { pipelineState: 4, startMode: 'full' };
+    assert.equal(w.wf.ensurePowerMonitor(ws, state, R), true, 'monitor started after the reload');
+    assert.equal(w.wf.ensurePowerMonitor(ws, state, R), false, 'never two monitors');
+    assert.equal(m.intervals.length, 1);
+    await tick(m);
+    assert.equal(docks(w), 0, 'PAUSED: no home');
+    assert.equal(await w.wf.restartFromPauseProcedures(ws, state, R), true);
+    await tick(m);
+    assert.equal(docks(w), 1, 'Riprendi with need_for_charge: home');
+
+    // 3. Reload in WORK_MODE while the emergency is on (its change happened before the reload): stop, once.
+    for (const [from, expect] of [[3, 6], [4, 6], [5, 5], [0, 0]]) {
+        b = { timer: true, need: false, alert: true };
+        m = mk(b);
+        w = await loadWorkflow(m.opts);
+        state = { pipelineState: from, startMode: 'full' };
+        w.wf.ensurePowerMonitor(ws, state, R);
+        await tick(m);
+        assert.equal(state.pipelineState, expect, `emergency on after a reload in state ${from}`);
+        assert.equal(w.log.events.filter(e => e.event === 'emergency.level').length, expect === 6 ? 1 : 0);
+        await tick(m);
+        assert.ok(w.log.events.filter(e => e.event === 'emergency.level').length <= 1, 'once');
+    }
+    // 4. Home already running (operator's button) when need_for_charge comes: no second home.
+    b = { timer: true, need: false, alert: false };
+    let release;
+    m = mk(b);
+    w = await loadWorkflow({ ...m.opts, api: { targetReachedCheck: () => new Promise(r => { release = r; }) } });
+    state = { pipelineState: 3, startMode: 'full' };
+    w.wf.ensurePowerMonitor(ws, state, R);
+    const home = w.wf.robotHomeClick(ws, state, R);
+    await waitFor(() => !!release);
+    b.need = true;
+    await tick(m);
+    assert.equal(docks(w), 1, 'no second home during a home');
+    release(true);
+    await home;
+}
+
+// P0-1: the page fills its battery monitor from the server's readings (power in the page state).
+async function testApplyPowerStatus() {
+    const { BatteryMonitor } = await loadModule('batterymonitor.js', {}, { clearInterval() {} });
+    const bm = new BatteryMonitor();
+    const sent = [];
+    const api = await loadModule('api.js', {
+        './batterymonitor.js': { batteryMonitor: bm },
+        './constants.js': { NUC_BASE_IP: '', ROS_CATKIN_WS: '', ROS_HOSTNAME: '', ROS_IP: '', ROS_MASTER_URI: '', ROS_SRC_FOLDER: '',
+            ROS_COMMANDS: { SETUP: 'base' }, LAUNCH_COMMANDS: { BATTERY_MONITOR: { RESTART: 'restart_battery' } } },
+        './utils.js': { updateBatteryGraphics() {} },
+        './startupLog.js': { logStartupEvent() {} }
+    }, { fetch: async (url, o) => { sent.push(JSON.parse(o.body).command); return { ok: true }; }, clearInterval() {} });
+    const p = { ok: true, level: 40, needForCharge: true, powerAlert: false, isCharging: false, isDocked: false, fileAgeS: 1, stale: false };
+    assert.equal(api.applyPowerStatus(p, R), true);
+    assert.equal(bm.timerIsSet(), true, 'a reading has arrived');
+    assert.equal(bm.getNeedCharge(), true);
+    assert.equal(bm.getBatteryLevel(), 40);
+    for (let i = 0; i < 3; i++) api.applyPowerStatus({ ok: false, error: 'ETIMEDOUT' }, R);
+    assert.equal(bm.timerIsSet(), false, '3 failed readings: no decisions on old values');
+    api.applyPowerStatus(p, R);
+    assert.equal(bm.timerIsSet(), true, 'the next good reading resumes');
+    for (let i = 0; i < 51; i++) api.applyPowerStatus(p, R);
+    assert.ok(sent.some(c => /restart_battery/.test(c)), 'stuck level: the page restarts the battery script as before');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1207,7 +1305,7 @@ const TESTS = [
     testRestartSpeechOnlyInWorkMode, testTourFailureFallsBackToStartupDrive,
     testEmergencyDuringHomeAndDocking, testDockingMoveEmergency, testHomeDriveDeadline,
     testAvviaKillsWaitingLaunches, testKillWaitingLaunchesShell, testEndChargeCleanupBeforeReload,
-    testEndOfChargeRestartDisabled
+    testEndOfChargeRestartDisabled, testPowerMonitorLevels, testApplyPowerStatus
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

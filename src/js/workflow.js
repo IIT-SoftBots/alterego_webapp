@@ -43,6 +43,7 @@ function batteryDetail() {
 
 function updatePipelineState(ws, state, value){
     state.pipelineState = value;
+    if (value == STATE.WORK_MODE) needChargeHandled = false;   // P0-2: Start / Riprendi: need_for_charge is checked again
             
     ws.send(JSON.stringify({
         type: 'stateUpdate',
@@ -225,46 +226,70 @@ export async function needChargeHome(ws, state, robotName) {
     }
 }
 
+// P0-2 (audit 2026-12-03): need_for_charge acted only on its change, so a change in PAUSED or during Start was used
+// up and the robot never went home that day. Now it acts on the LEVEL: in WORK_MODE with need_for_charge true and no
+// Home running, the low-battery home runs, once per WORK_MODE period (reset when WORK_MODE begins and when the
+// monitor starts, e.g. after a page reload). A Home that timed out (P0-3) is not repeated by itself.
+let needChargeHandled = false;
+let homeRunning = 0;   // robotHomeClick in progress (button, battery or tour return)
+// P0-1: after a reload the power_alert change had already happened; the first reading after the monitor starts is
+// checked as a level: the emergency is on while the state is WORK_MODE or PAUSED -> emergencyButtonPressed, once.
+let emergencyLevelPending = false;
+
 async function startPowerMonitor(ws, state, robotName){
     const POLLING_INTERVAL = 1500;
+    stopPowerMonitor();   // exactly one monitor
+    needChargeHandled = false;
+    emergencyLevelPending = true;
 
     batteryInterval = setInterval(async () => {
         try {
             
             if (batteryMonitor.timerIsSet()){
-                // Battery topic is monitored
+                // Battery readings arrive (from the server since P0-1, src/power-monitor.js)
        
-                const fsmState = batteryMonitor.getState(); // Need something that is updated on the background
-                //console.log("FSM PIPELINE STATE: " + fsmState);
+                // The shared page state: it also follows the server's own resets (robot-health.js), which the
+                // batteryMonitor copy of the state did not see.
+                const fsmState = state.pipelineState;
+
+                if (emergencyLevelPending) {
+                    emergencyLevelPending = false;
+                    if (batteryMonitor.getPowerAlert() && (fsmState == STATE.WORK_MODE || fsmState == STATE.PAUSED)) {
+                        logStartupEvent(newStartupAttemptId(), 'emergency.level', { pipelineState: fsmState, detail: batteryDetail() });
+                        emergencyButtonPressed(ws, state, robotName);
+                        return;
+                    }
+                }
                 
                 if (batteryMonitor.checkNeedChargeTrigger()) {
                     logStartupEvent(newStartupAttemptId(), 'battery.need_charge', {
                         pipelineState: fsmState, detail: `need=${batteryMonitor.getNeedCharge()} ${batteryDetail()}`
                     });
-                    // Detect and handle change in power alert 
+                }
+                if (fsmState == STATE.WORK_MODE && batteryMonitor.getNeedCharge() && !needChargeHandled && !homeRunning) {
+                    needChargeHandled = true;
                     // Driving home needs navigation: not in the 'static' and 'balance' start modes.
                     const canDriveHome = state.startMode !== 'static' && state.startMode !== 'balance';
-                    if (fsmState == STATE.WORK_MODE && batteryMonitor.getNeedCharge() && !canDriveHome){
+                    if (!canDriveHome){
                         logStartupEvent(newStartupAttemptId(), 'battery.home_skipped', { detail: `mode=${state.startMode}` });
                     }
-                    if (fsmState == STATE.WORK_MODE && batteryMonitor.getNeedCharge() && canDriveHome){
-                        // Triggered when need_for_charge = true
-
+                    else {
                         // Send Home to Charge
                         batteryMonitor.setShouldAutoRestart(true);
                         await needChargeHome(ws, state, robotName);
                     }
-
-                    // charging disabled 2026-12-03 (owner): batteries swapped by hand; re-enable with the block below
-                    // (end-of-charge auto restart: need_for_charge back to false while DOCKED -> endChargeProcedures).
-                    /*
-                    if (fsmState == STATE.DOCKED && !batteryMonitor.getNeedCharge() && batteryMonitor.getShouldAutoRestart()){
-                        // Triggered when need_for_charge = false
-    
-                        endChargeProcedures(ws, state);
-                    }
-                    */
                 }
+
+                // charging disabled 2026-12-03 (owner): batteries swapped by hand; re-enable with the block below
+                // (end-of-charge auto restart: need_for_charge back to false while DOCKED -> endChargeProcedures;
+                // it ran on the change of need_for_charge: use batteryMonitor.checkNeedChargeTrigger() above).
+                /*
+                if (fsmState == STATE.DOCKED && !batteryMonitor.getNeedCharge() && batteryMonitor.getShouldAutoRestart()){
+                    // Triggered when need_for_charge = false
+
+                    endChargeProcedures(ws, state);
+                }
+                */
 
                 // Always check for Emergency Button Pressed
                 if (batteryMonitor.checkPowerAlertTrigger()) {
@@ -302,7 +327,15 @@ async function startPowerMonitor(ws, state, robotName){
 function stopPowerMonitor(){
     if (batteryInterval) {
         clearInterval(batteryInterval);
+        batteryInterval = null;
     }
+}
+
+// Page load in WORK_MODE, PAUSED or DOCKED (main.js, P0-1): start the monitor unless this page already runs one.
+export function ensurePowerMonitor(ws, state, robotName) {
+    if (batteryInterval) return false;
+    startPowerMonitor(ws, state, robotName);
+    return true;
 }
 
 // --------------------- AUTONOMY (vision PC) --------------------------------- //
@@ -973,6 +1006,10 @@ export async function standUpProcedures(ws, robotName, attemptId, { navigation =
     startupDriveSkipped = tourDrives;
     if (tourDrives) {
         logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'skipped', detail: 'tour_autostart' });
+    } else if (batteryMonitor.getNeedCharge()) {
+        // P0-2: need_for_charge already true -> the low-battery home runs as soon as WORK_MODE begins. No drive to
+        // Mostra1 first: nav2points would finish it before the DockStation, and its goal_reached would read as "at the dock".
+        logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'skipped', detail: 'need_charge' });
     } else {
         logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'dispatched' });
         const targetAccepted = await sendCommand(startupDriveCommand(robotName), { attemptId, stage: 'target_location' });
@@ -1285,6 +1322,7 @@ export async function robotHomeClick(ws, state, robotName, { sendDock = true, ba
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
+    homeRunning++;
     try {
     // Send Home
     const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery, { attemptId, stale });
@@ -1293,6 +1331,7 @@ export async function robotHomeClick(ws, state, robotName, { sendDock = true, ba
     // Dock to charging station
     return await dockingProcedures(ws, state, fwdDistance, robotName, { attemptId, stale });
     } finally {
+        homeRunning--;
         showLoading(false);
     }
 }

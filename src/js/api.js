@@ -64,40 +64,6 @@ export async function sendLocalCommand(command, startup, wait = false) {
   
 
 /**
- * Retrieves the battery info from script
- * @returns {Promise<output|null>} Current battery status
- * @throws {Error} If battery info cannot be retrieved
- */
-export async function getBatteryStatus() {
-    try {
-        const catCommand = `cat ` + ROS_CATKIN_WS + ROS_SRC_FOLDER + `/utils/alterego_battery_status/BatteryStatus.txt`;
-        const response = await fetch('/grep-command', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-                command: catCommand
-            })
-        });
-        
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        
-        const data = await response.json();
-        
-        if (!data || !data.output) {
-            throw new Error(`No data read from battery status file`);
-            //return null;
-        }
-        
-        return data.output;
-    } catch (error) {
-        console.error('Error getting battery status:', error);
-        throw error;
-    }
-}
-
-/**
  * Retrieves the robot name from .bashrc
  * @returns {Promise<string>} The robot name
  * @throws {Error} If robot name cannot be retrieved
@@ -388,85 +354,30 @@ export async function initializeIMU(ws, robotName, attemptId) {
     }
 }
 
-/**
- * Checks battery status from topic
- * @param {string} robotName - Name of the robot
- */
-export async function startBatteryCheck(robotName) {
-    const MAX_NULL_READINGS = 3;
-    const POLLING_INTERVAL = 2000;
-    var topicDataOutput;
-            
-    // Start checking stability
-    const bInterval = setInterval(async () => {
-        try {
-
-            topicDataOutput = await getBatteryStatus();      // Last at max. 3 retries 
-            
-            if (topicDataOutput == null) {
-                batteryMonitor.updateErrorCounter();
-                console.warn(`Null reading battery check #${batteryMonitor.getErrorCounter()}`);
-                
-                if (batteryMonitor.getErrorCounter() >= MAX_NULL_READINGS) {
-                    throw Error('Too many failed topic readings');
-                }
-                return;
-            }
-            else {
-                // Extract topic valueS
-                const matchPA = topicDataOutput.match(/power_alert:\s*(True|False)/i);
-                const matchIC = topicDataOutput.match(/is_charging:\s*(True|False)/i);
-                const matchID = topicDataOutput.match(/is_docked:\s*(True|False)/i);
-                const matchNC = topicDataOutput.match(/need_for_charge:\s*(True|False)/i);
-                const matchBL = topicDataOutput.match(/battery_level:\s*([-]?\d*\.?\d*)/);
-                if (!matchPA || !matchIC || !matchID || !matchNC || !matchBL) {
-                    console.warn('Could not parse battery_level value from:', topicDataOutput);
-                    return null;
-                }                            
-                
-                const powerAlert = matchPA ? (matchPA[1].toLowerCase() === 'true') : false;
-                const isCharging = matchIC ? (matchIC[1].toLowerCase() === 'true') : false;
-                const isDocked = matchID ? (matchID[1].toLowerCase() === 'true') : false;
-                const needCharge = matchNC ? (matchNC[1].toLowerCase() === 'true') : false;
-                const batteryLevel = parseFloat(matchBL[1]);
-                    
-                //console.log('Battery Status:', batteryLevel, 'PA:', powerAlert, 'IC:', isCharging, 'ID:', isDocked, 'NC:', needCharge);
-
-                // Update Monitor state
-                batteryMonitor.resetErrorCounter();                              
-                batteryMonitor.updateState(powerAlert, isCharging, isDocked, needCharge, batteryLevel);
-
-                // State changes
-                updateBatteryGraphics(powerAlert, isCharging, isDocked, batteryLevel);
-
-                // Once a first message has arrived set monitor timer
-                if (!batteryMonitor.timerIsSet()){
-                    batteryMonitor.updateInterval(bInterval);
-                }
-
-                if (batteryMonitor.checkLastBatteryLevel() && batteryLevel != 0 && batteryLevel != 100){
-                    // Reset battery monitor script if it is stucked
-                    sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.BATTERY_MONITOR.RESTART}`);
-                    await new Promise(r => setTimeout(r, 1000));
-                    console.log("Restart Battery Monitoring");
-                }
-                
-            }
-            
-        } catch (error) {
-            if (topicDataOutput != null){
-                console.error('Error in file reading:', error);
-            }
-            if (batteryMonitor.getErrorCounter() >= MAX_NULL_READINGS) {
-                console.error('Too many failed file readings');
-                batteryMonitor.resetErrorCounter();
-                batteryMonitor.clearIntervalTimer();
-                clearInterval(bInterval);                    
-                return;
-            }
+// P0-1 / P0-2 (owner 2026-12-03, "server reads, page acts"): the server reads BatteryStatus.txt every 2 s
+// (src/power-monitor.js) and sends it as `power` in the page state; main.js passes each reading here. It replaces
+// this page's own SSH read every 2 s, which stopped for good after 3 failed reads.
+// ponytail: 'server' stands in for the old interval handle: timerIsSet() still means "a reading has arrived".
+const MAX_FAILED_READINGS = 3;
+export function applyPowerStatus(power, robotName) {
+    if (!power || !power.ok) {
+        batteryMonitor.updateErrorCounter();
+        if (batteryMonitor.getErrorCounter() >= MAX_FAILED_READINGS) {
+            batteryMonitor.resetErrorCounter();
+            batteryMonitor.clearIntervalTimer();   // no battery decisions on old values; the next good reading resumes
         }
-    }, POLLING_INTERVAL);
-
+        return false;
+    }
+    batteryMonitor.resetErrorCounter();
+    batteryMonitor.updateState(power.powerAlert, power.isCharging, power.isDocked, power.needForCharge, power.level);
+    updateBatteryGraphics(power.powerAlert, power.isCharging, power.isDocked, power.level);
+    if (!batteryMonitor.timerIsSet()) batteryMonitor.updateInterval('server');
+    if (batteryMonitor.checkLastBatteryLevel() && power.level != 0 && power.level != 100) {
+        // Reset battery monitor script if it is stuck (as before; the page sends it, the server only reads)
+        sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.BATTERY_MONITOR.RESTART}`);
+        console.log("Restart Battery Monitoring");
+    }
+    return true;
 }
 
 export async function stopBatteryCheck(){

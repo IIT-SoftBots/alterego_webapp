@@ -25,6 +25,7 @@ if (fs.existsSync(stateFile)) {
         console.error("❌ Error parsing state file:", error);
     }
 }
+delete pageState.power;   // a battery reading from before a restart is not a reading (power-monitor.js)
 
 const wss = new WebSocket.Server({ noServer: true });
 
@@ -132,7 +133,9 @@ wss.on('connection', (ws) => {
 });
 
 function saveState() {
-    fs.writeFileSync(stateFile, JSON.stringify(pageState, null, 2));
+    const saved = Object.assign({}, pageState);
+    delete saved.power;   // never saved (see setPower)
+    fs.writeFileSync(stateFile, JSON.stringify(saved, null, 2));
 }
 
 function broadcastState() {
@@ -176,5 +179,14 @@ function setBootIds(bootIds) {
     saveState();
 }
 
+// power-monitor.js (P0-1/P0-2): the battery / emergency status, every 2 s. Kept in the page state (sent to a page
+// when it connects) but not saved, and sent alone ({ power } only): main.js then skips its popup handling, which
+// would otherwise close a page's local popup (the docking spinner) on every reading.
+function setPower(power) {
+    pageState = { ...pageState, power };
+    const msg = JSON.stringify({ type: 'stateUpdate', data: { power } });
+    wss.clients.forEach((client) => { if (client.readyState === WebSocket.OPEN) client.send(msg); });
+}
+
 // pageState is reassigned on every update: use getPageState() (the exported pageState is the first object only).
-module.exports = { wss, broadcastState, pageState, getPageState, resetToInit, setBootIds };
+module.exports = { wss, broadcastState, pageState, getPageState, resetToInit, setBootIds, setPower };
