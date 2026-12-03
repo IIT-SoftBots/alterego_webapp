@@ -1197,8 +1197,9 @@ const cancelHome = () => { homeEpoch++; };
 // Review round 5 (item 2): the Home's token is taken in robotHomeClick, right after its own cancelHome(), so a cancel
 // during its first steps (handshake, stops, ~15 s) counts too. navSeq: a counter in the shared page state that every
 // Navigazione command (target, Interrompi / Pausa, Sblocca, Sono a) raises on any page. A higher value than at the
-// Home's start means another goal was sent: its goal_reached is never read as this Home's arrival. (A counter, not
-// a goal id: an older full-state echo can only carry a lower or equal value, never a false cancel.)
+// Home's start means another goal was sent: its goal_reached is never read as this Home's arrival. The server owns
+// the value (websocket.js, review round 7): any update carrying navSeq becomes the stored value + 1, so a page whose
+// own copy lags still raises it. Only setNav sends navSeq (every other stateUpdate is partial, without it).
 const nextNavSeq = state => (Number(state.navSeq) || 0) + 1;
 function homeCancelled(state, home) {
     if (!home) return false;

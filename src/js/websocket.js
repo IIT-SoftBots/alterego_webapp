@@ -54,12 +54,16 @@ wss.on('connection', (ws) => {
                     
                 case 'stateUpdate':
                     if (data.data) {
+                        // Review round 7 (item 1): the server owns navSeq. A page's own copy can lag (lower or equal);
+                        // any navigation update moves the counter forward, so the kiosk's Home sees it as a cancel.
+                        const upd = Object.assign({}, data.data);
+                        if ('navSeq' in upd) upd.navSeq = (Number(pageState.navSeq) || 0) + 1;
                         pageState = { 
                             ...pageState, 
-                            ...data.data,
+                            ...upd,
                             uiState: {
                                 ...pageState.uiState,
-                                ...(data.data.uiState || {})
+                                ...(upd.uiState || {})
                             }
                         };
                     }
