@@ -1099,7 +1099,7 @@ async function testDockingMoveEmergency() {
 }
 
 // P0-3 + owner decision B (2026-12-03): each drive home has 10 min (clock faked); after a timeout it is retried
-// twice (tour stop + move_base cancel, DockStation again); after the third: goal cancelled, spinner down, the blocking
+// once (owner: 2 attempts; tour stop + move_base cancel, DockStation again); after the second: goal cancelled, spinner down, the blocking
 // procedure popup, and the robot repeats the procedure every 20 s until the operator proceeds or the emergency.
 async function testHomeDriveDeadline() {
     let t = 0;
@@ -1123,9 +1123,9 @@ async function testHomeDriveDeadline() {
         else await w.wf.checkTourHome(ws, state, R, 5000);
         for (let i = 0; i < 2000 && !tap; i++) await new Promise(r => setTimeout(r, 5));   // 3 x 300 polls, not awaited on these paths
         assert.deepEqual(w.log.popups, ['Non riesco a tornare in base'], `${path}: the procedure popup`);
-        assert.equal(retries(w), 2, `${path}: retried twice (3 attempts)`);
-        assert.ok(polls >= 3 * 300 && polls <= 3 * 302, `${path}: 3 x 10 min (${polls} polls of 2 s)`);
-        assert.deepEqual(w.log.events.filter(e => e.event === 'home.drive').map(e => e.outcome), ['timeout', 'timeout', 'timeout']);
+        assert.equal(retries(w), 1, `${path}: retried once (2 attempts)`);
+        assert.ok(polls >= 2 * 300 && polls <= 2 * 302, `${path}: 2 x 10 min (${polls} polls of 2 s)`);
+        assert.deepEqual(w.log.events.filter(e => e.event === 'home.drive').map(e => e.outcome), ['timeout', 'timeout']);
         assert.ok(w.log.commands.slice(-3).some(c => /move_base\/cancel/.test(c) && !/target_location/.test(c)), `${path}: goal cancelled at the end`);
         assert.ok(!w.log.calls.includes('docking'), `${path}: no docking`);
         assert.equal(w.log.order.filter(o => /^loading:/.test(o)).pop(), 'loading:false', `${path}: spinner down`);

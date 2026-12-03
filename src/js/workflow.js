@@ -1176,11 +1176,12 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
 // P0-3 (audit 2026-12-03): the wait for goal_reached had no end: a drive that never arrived kept the spinner over
 // every button, and an emergency did not end it. Now each drive has 10 min, and an emergency ends the wait at once.
 // Owner decision B (2026-12-03), every Home path (Torna in base, low-battery home, tour-home docking): after a
-// timeout the drive is retried twice (navCommands.go: tour stop + move_base cancel, then DockStation again; 3
-// attempts). After the third the goal is cancelled, the spinner goes down and homeFailedProcedure starts.
+// timeout the drive is retried (navCommands.go: tour stop + move_base cancel, then DockStation again). Owner
+// 2026-12-03: 2 attempts of 10 min, so the procedure comes after 20 min at most. After the last attempt the goal
+// is cancelled, the spinner goes down and homeFailedProcedure starts.
 // true = DockStation reached; false = emergency or failure (logged as home.drive).
 const HOME_DRIVE_MS = 600000;
-const HOME_DRIVE_ATTEMPTS = 3;
+const HOME_DRIVE_ATTEMPTS = 2;
 async function homeDriveEnded(ws, robotName, { attemptId, stale = () => false, state } = {}) {
     for (let attempt = 1; ; attempt++) {
         const start = Date.now();
