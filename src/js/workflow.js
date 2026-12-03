@@ -1386,8 +1386,7 @@ async function batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale = ()
     const headStopped = stopHead(robotName);
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION} /${robotName}${LAUNCH_COMMANDS.STOP_FACE_TRACKING}`);
     await headStopped;
-    sendLocalCommand(local + LAUNCH_COMMANDS.SAY_MOVE_OVER);
-    await new Promise(r => setTimeout(r, 1000));
+    // Owner 2026-12-03 ~17:00: no SAY_MOVE_OVER here; the autonomy node said its tired line and asks to pass itself.
     return 0.0;
 }
 

@@ -535,6 +535,9 @@ async function testNavigation() {
 // without a second DockStation; a latched HOME, or our own DockStation (dock_requested, go_home null), does nothing.
 const tourMsg = st => `data: "${JSON.stringify(st).replace(/"/g, '\\"')}"`;
 const TOUR_HOME = { state: 'HOME', reason: 'tour_go_home_battery', go_home: 'tour_go_home_battery' };
+// Owner 2026-12-03 ~17:00: the webapp's own low-battery speech (SAY_TIRED, SAY_MOVE_OVER, the tired line).
+const lowBatterySpeech = w => w.log.order.filter(c => typeof c === 'string' &&
+    (/SAY_MOVE_OVER|launch_say_tired/.test(c) || c.includes('Sono stanco, torno alla mia postazione di ricarica.')));
 async function waitFor(pred) { for (let i = 0; i < 100 && !pred(); i++) await new Promise(r => setTimeout(r, 5)); }
 
 async function testTourHome() {
@@ -592,6 +595,13 @@ async function testNeedChargeHoming() {
     assert.ok(kill > dock, `autonomy stopped only after the drive (${kill} > ${dock})`);
     assert.ok(!all.some(c => c.includes(w.wf.TIRED_LINE)), 'no webapp tired line: the autonomy node says it');
     assert.ok(all.slice(0, dock).some(c => /rosnode kill \/robot_adriano\/speech2text|STOP_STT/.test(c)), 'STT off before the drive');
+    assert.deepEqual(lowBatterySpeech(w), [], 'homing: no webapp speech (the autonomy node speaks)');
+    // Tour already HOME on need_for_charge (battery dock through batteryHomeDrive): silent too.
+    const t = await loadWorkflow({ present: new Set([TTS, STT]), autonomy: true, tourOut: { value: tourMsg(TOUR_HOME) } });
+    assert.equal(await t.wf.needChargeHome(ws, { pipelineState: 3, startMode: 'full' }, R), 'tour_home');
+    await waitFor(() => t.log.calls.includes('docking'));
+    assert.ok(t.log.calls.includes('docking'));
+    assert.deepEqual(lowBatterySpeech(t), [], 'tour HOME battery dock: no webapp speech');
 }
 
 // need_for_charge with the autonomy tour: one trigger only.
