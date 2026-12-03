@@ -1729,6 +1729,24 @@ async function testHomeCancelledNoRetry() {
     }
 }
 
+// Review round 4 (item 3): the low-battery drive with the autonomy node "homing": the retry must not send the tour
+// "stop" (it ends homing); it cancels move_base and sends DockStation only.
+async function testHomingRetryKeepsHoming() {
+    let t = 0;
+    class FakeDate extends Date { static now() { return t; } }
+    const tourOut = { value: tourMsg({ state: 'IDLE', go_home: null }) };
+    let w;
+    w = await loadWorkflow({ present: new Set([TTS, STT]), autonomy: true, tourOut, globals: { Date: FakeDate }, battery: { getPowerAlert: () => false },
+        api: { targetReachedCheck: async () => { t += 2000; return false; }, showSyncedPopup: (_ws, p) => { w.log.popups.push(p.title); return new Promise(() => {}); } } });
+    const state = { pipelineState: 3, startMode: 'full' };
+    w.wf.needChargeHome({ send() {} }, state, R);
+    for (let i = 0; i < 2000 && !w.log.popups.length; i++) await new Promise(r => setTimeout(r, 5));
+    const retries = w.log.commands.filter(c => /move_base\/cancel/.test(c) && /target_location.*DOCK_STATION/.test(c));
+    assert.equal(retries.length, 1, 'one retry (2 attempts)');
+    assert.ok(!/data: stop/.test(retries[0]), 'homing retry: no tour "stop" (it would end homing): ' + retries[0].slice(0, 160));
+    w.wf.endHomeFailed({ send() {} }, state, 'test');   // end the repetition so the process can exit
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1745,7 +1763,8 @@ const TESTS = [
     testFallbackNotDuringHome, testPowerReadingAppliedOnce,
     testLowBatteryRefusesStart, testOnlyKioskActs, testWritesFollowTheNewSocket,
     testLowBatteryHomeRetriedAfterBusy, testMaintenanceMode,
-    testAutoPowerOffNeedsFreshReading, testHomeCancelledNoRetry
+    testAutoPowerOffNeedsFreshReading, testHomeCancelledNoRetry,
+    testHomingRetryKeepsHoming
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

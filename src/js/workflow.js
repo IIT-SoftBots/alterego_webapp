@@ -1188,7 +1188,12 @@ const HOME_DRIVE_ATTEMPTS = 2;
 // an emergency: cancelHome() changes homeEpoch) or a state change ends the wait: no retry, no procedure.
 let homeEpoch = 0;
 const cancelHome = () => { homeEpoch++; };
-async function homeDriveEnded(ws, robotName, { attemptId, stale = () => false, state } = {}) {
+// homing (review round 4, item 3): the low-battery drive with the autonomy node in "homing". The tour "stop" of
+// navCommands.go would end homing (tour.py), so its retry cancels move_base and sends DockStation only.
+const homingRetry = robotName => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ` +
+    `timeout 5 rostopic pub -1 /${robotName}/move_base/cancel actionlib_msgs/GoalID "{}"; sleep 2; ` +
+    `timeout 10 rostopic pub -1 /${robotName}/target_location std_msgs/String "data: ${LAUNCH_COMMANDS.DOCK_STATION}"`;
+async function homeDriveEnded(ws, robotName, { attemptId, stale = () => false, state, homing = false } = {}) {
     const epoch = homeEpoch, startState = state && state.pipelineState;
     const cancelled = () => epoch !== homeEpoch || (state && state.pipelineState !== startState);
     for (let attempt = 1; ; attempt++) {
@@ -1212,7 +1217,7 @@ async function homeDriveEnded(ws, robotName, { attemptId, stale = () => false, s
         }
         logStartupEvent(attemptId, 'home.drive', { outcome: 'timeout', detail: `attempt ${attempt}/${HOME_DRIVE_ATTEMPTS}, ${HOME_DRIVE_MS / 1000} s` });
         if (attempt >= HOME_DRIVE_ATTEMPTS || cancelled() || stale()) break;
-        sendCommand(navCommands.go(robotName, LAUNCH_COMMANDS.DOCK_STATION), { attemptId, stage: 'home_retry' });
+        sendCommand(homing ? homingRetry(robotName) : navCommands.go(robotName, LAUNCH_COMMANDS.DOCK_STATION), { attemptId, stage: 'home_retry' });
     }
     showLoading(false);
     if (cancelled() || stale()) return false;   // the operator's own command already stopped the drive
@@ -1317,7 +1322,7 @@ async function batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale = ()
     if (sendDock) sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`,
         { attemptId, stage: 'home_dock_station' });
     logStartupEvent(attemptId || newStartupAttemptId(), 'battery.homing_drive', { detail: `send_dock=${sendDock}` });
-    if (!(await homeDriveEnded(ws, robotName, { attemptId, stale, state }))) return false;
+    if (!(await homeDriveEnded(ws, robotName, { attemptId, stale, state, homing: true }))) return false;
     await stopAutonomy(robotName);   // "stop" ends homing, then the node and the detector
     const headStopped = stopHead(robotName);
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION} /${robotName}${LAUNCH_COMMANDS.STOP_FACE_TRACKING}`);
