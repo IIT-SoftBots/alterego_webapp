@@ -726,8 +726,13 @@ export function startBreathNow(robotName) {
 }
 
 // Settings > Comunicazione "Restart speech": stop both speech nodes, launch both, wait until both run.
-export async function restartSpeech(ws, robotName) {
+// WORK_MODE only (audit 2026-12-03, P0-7): in PAUSED it brought back a robot that listens and answers.
+export async function restartSpeech(ws, robotName, state) {
     const attemptId = newStartupAttemptId();
+    if (!state || state.pipelineState != STATE.WORK_MODE) {
+        logStartupEvent(attemptId, 'speech.restart', { outcome: 'refused', pipelineState: state && state.pipelineState });
+        return false;
+    }
     logStartupEvent(attemptId, 'speech.restart', { outcome: 'dispatched' });
     showLoading(true);
     try {

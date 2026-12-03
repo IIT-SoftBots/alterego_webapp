@@ -104,8 +104,8 @@ async function refreshStatus() {
 async function onRestartSpeech() {
     const { state, robotName } = ctx;
     const ws = ctx.getWs();
-    if (!robotIsUp()) {
-        await showSyncedPopup(ws, { title: 'Restart speech', text: 'Start the robot first.', icon: 'info' });
+    if (state.pipelineState != STATE.WORK_MODE) {   // P0-7: not in PAUSED (the paused robot would listen and answer)
+        await showSyncedPopup(ws, { title: 'Restart speech', text: 'Only while the robot is working (not paused, not off).', icon: 'info' });
         return;
     }
     const ok = await showSyncedPopup(ws, {
@@ -113,7 +113,7 @@ async function onRestartSpeech() {
         icon: 'warning', showCancelButton: true, confirmButtonText: 'OK'
     });
     if (!ok) return;
-    const ready = await restartSpeech(ws, robotName);
+    const ready = await restartSpeech(ws, robotName, state);
     await showSyncedPopup(ws, ready
         ? { title: 'Speech ready', text: 'Speech recognition and synthesis are running.', icon: 'success', timer: 3000, showConfirmButton: false }
         : { title: 'Speech not ready', text: 'See Settings > Generale > Startup log.', icon: 'error' });
@@ -238,6 +238,7 @@ function closePanels() {
 
 export async function openSettingsPanel() {
     openPanel('#settingsPanel');
+    $('#settingsPanel [data-action="restartSpeech"]').disabled = ctx.state.pipelineState != STATE.WORK_MODE;   // P0-7
     renderToggles(await loadSettings());
     refreshLog();
 }

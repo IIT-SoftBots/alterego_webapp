@@ -14,7 +14,7 @@ function anyCommand(name, known = {}) {
 const EVENT_RE = /^([a-z]+\.)?[a-z_]{2,40}$/;  // server whitelist in src/webapp.js
 
 async function loadWorkflow({ present, masterUp = true, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' }, stuck = new Set(),
-    waitReply = () => 'data: "{\\"state\\": \\"NAVIGATING\\"}"' }) {
+    waitReply = () => 'data: "{\\"state\\": \\"NAVIGATING\\"}"', api = {}, globals = {} }) {
     const log = { launches: [], events: [], popups: [], order: [], commands: [], calls: [] };
     // headIdle false: the tests written before the head controller keep face_tracking.launch (testHeadStack covers ON).
     const cfg = { autoShutdownOnDock: true, headMotion: true, headIdle: false, gestures: true, ...settings };
@@ -47,7 +47,8 @@ async function loadWorkflow({ present, masterUp = true, onLaunch = () => {}, bat
             showSyncedPopup: async (_ws, p) => { log.popups.push(p.title); return true; },
             targetReachedCheck: async () => true, checkNodeStatus: async () => true,
             pingRemoteComputer: async () => true, waitForNodes, waitForNodesGone,
-            isRosMasterUp: async () => { log.calls.push('master_check'); return masterUp; }
+            isRosMasterUp: async () => { log.calls.push('master_check'); return masterUp; },
+            ...api
         },
         './batterymonitor.js': { batteryMonitor: {
             updateFSMState() {}, timerIsSet: () => false, getState: () => 0,
@@ -63,7 +64,7 @@ async function loadWorkflow({ present, masterUp = true, onLaunch = () => {}, bat
                 TOUR_NAVIGATION: 'launch_tour_nav', TOUR_STATE_MACHINE: 'launch_tour_sm',
                 TOUR_NODES: ['/obstacle_manager', '/navigation_server', '/top_level_state_machine_node'] }),
             HEAD_STACK: { SCRIPT: 'HS', NODES: ['/head_command_arbiter', '/head_attention'] },
-            STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3, PAUSED: 4, DOCKED: 5, RECOVERY_FROM_EMERGENCY: 6 },
+            STATE: { RESTART_AUTO: -1, INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3, PAUSED: 4, DOCKED: 5, RECOVERY_FROM_EMERGENCY: 6 },
             AUTONOMY: { ENABLED: autonomy, WAVE: false, ENV: 'autoenv', LOG: 'log', ARGS: 'args', NODE: '/adriano_autonomy',
                 DETECTOR: '/social_gesture_detector', TOUR_TOPIC: '/tour/command', TOUR_STATUS: '/tour/status',
                 FRAME_HOST: 'h', FRAME_PORT: 1 },
@@ -82,7 +83,8 @@ async function loadWorkflow({ present, masterUp = true, onLaunch = () => {}, bat
     }, {
         // Collapse the owner's fixed sleeps so tests run fast.
         setTimeout: (fn) => setTimeout(fn, 0), setInterval: () => 0, clearInterval() {},
-        fetch: async () => ({ ok: true, json: async () => ({ output: tourOut.value }) }), updateUI() {}
+        fetch: async () => ({ ok: true, json: async () => ({ output: tourOut.value }) }), updateUI() {},
+        ...globals
     });
     return { wf, log, cfg };
 }
@@ -926,35 +928,35 @@ async function testEmergencyStopsProcedures() {
     assert.ok(!states.includes(4), 'Pausa: never PAUSED');
 }
 
+// P0-7 (audit 2026-12-03): "Restart speech" in PAUSED relaunched both speech nodes, so the paused robot listened
+// and answered. It runs in WORK_MODE only; in any other state nothing is launched or killed.
+async function testRestartSpeechOnlyInWorkMode() {
+    for (const st of [0, 4, 5, 6]) {
+        const w = await loadWorkflow({ present: new Set([TTS, STT]) });
+        assert.equal(await w.wf.restartSpeech({ send() {} }, R, { pipelineState: st }), false, `state ${st}: refused`);
+        assert.equal(w.log.launches.length + w.log.commands.length, 0, `state ${st}: nothing killed or launched`);
+        assert.ok(w.log.events.some(e => e.event === 'speech.restart' && e.outcome === 'refused'), `state ${st}: logged`);
+    }
+    const present = new Set([TTS, STT]);
+    const w = await loadWorkflow({ present, onLaunch: relaunching(present) });
+    assert.equal(await w.wf.restartSpeech({ send() {} }, R, { pipelineState: 3 }), true, 'WORK_MODE: restarted');
+    assert.ok(has(w.log.launches, /rosnode kill .*speech2text/) && has(w.log.launches, /launch_stt/));
+}
+
+// ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
+const TESTS = [
+    testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
+    testPauseLifecycle, testNoMasterBlocksResumePauseHome, testResumeWaitsForAutonomy, testOptionalNodesDoNotAbort,
+    testLaunchOutputGoesToFile, testStartWaitsForBase, testBatteryAge, testLowBatteryShutdownLogged,
+    testRetryAfterFailedStart, testStartModes, testHeadStack, testAutoShutdownSetting,
+    testTour, testAutonomyTour, testNavigation, testTourHome,
+    testNeedChargeHome, testTourBatteryHomeFirstRead, testNeedChargeHoming, testBatteryTiredLine,
+    testRelocalize, testTourAutostart, testTourWaitsForStartupDrive, testEmergencyStopsProcedures,
+    testRestartSpeechOnlyInWorkMode
+];
 (async () => {
-    await testBothPresent();
-    await testRelaunchOnlyMissing();
-    await testStillMissingBlocksWorkMode();
-    await testResumeStaysPaused();
-    await testPauseLifecycle();
-    await testNoMasterBlocksResumePauseHome();
-    await testResumeWaitsForAutonomy();
-    await testOptionalNodesDoNotAbort();
-    await testLaunchOutputGoesToFile();
-    await testStartWaitsForBase();
-    await testBatteryAge();
-    await testLowBatteryShutdownLogged();
-    await testRetryAfterFailedStart();
-    await testStartModes();
-    await testHeadStack();
-    await testAutoShutdownSetting();
-    await testTour();
-    await testAutonomyTour();
-    await testNavigation();
-    await testTourHome();
-    await testNeedChargeHome();
-    await testTourBatteryHomeFirstRead();
-    await testNeedChargeHoming();
-    await testBatteryTiredLine();
-    await testRelocalize();
-    await testTourAutostart();
-    await testTourWaitsForStartupDrive();
-    await testEmergencyStopsProcedures();
+    const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
+    for (const t of TESTS) if (!only || only.includes(t.name)) await t();
     console.log('startup fixes tests passed');
     process.exitCode = 0;
 })().catch(error => { console.error(error); process.exitCode = 1; });
