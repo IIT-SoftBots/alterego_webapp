@@ -559,6 +559,7 @@ function setNav(ws, state, data) {
 
 // Direct target. Only in WORK_MODE after a full or tour start (navigation runs; not static, balance or paused).
 export async function navigateTo(ws, state, robotName, target, attemptId = newStartupAttemptId()) {
+    cancelHome();
     if (!NAVIGATION_TARGETS.includes(target)) return false;   // also keeps the shell command to known words
     if (state.pipelineState != STATE.WORK_MODE || (state.startMode && state.startMode !== 'full' && state.startMode !== 'tour')) return false;
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }   // old tour nodes (harmless if absent)
@@ -570,6 +571,7 @@ export async function navigateTo(ws, state, robotName, target, attemptId = newSt
 
 // Pausa and Interrompi both cancel the goal (nav2points has no pause). Pausa keeps the target for Riprova.
 export async function stopNavigation(ws, state, robotName, mode, attemptId = newStartupAttemptId()) {
+    cancelHome();
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
     cancelTourStart();
     setNav(ws, state, { navMode: mode });
@@ -1182,12 +1184,23 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
 // true = DockStation reached; false = emergency or failure (logged as home.drive).
 const HOME_DRIVE_MS = 600000;
 const HOME_DRIVE_ATTEMPTS = 2;
+// Review round 4 (item 2): a Home cancelled by the operator (Pausa, Navigazione go / Interrompi, Spegni, a new Home,
+// an emergency: cancelHome() changes homeEpoch) or a state change ends the wait: no retry, no procedure.
+let homeEpoch = 0;
+const cancelHome = () => { homeEpoch++; };
 async function homeDriveEnded(ws, robotName, { attemptId, stale = () => false, state } = {}) {
+    const epoch = homeEpoch, startState = state && state.pipelineState;
+    const cancelled = () => epoch !== homeEpoch || (state && state.pipelineState !== startState);
     for (let attempt = 1; ; attempt++) {
         const start = Date.now();
         for (;;) {
             if (stale()) {
                 logStartupEvent(attemptId, 'home.drive', { outcome: 'emergency' });
+                return false;
+            }
+            if (cancelled()) {
+                logStartupEvent(attemptId, 'home.drive', { outcome: 'cancelled', detail: `attempt ${attempt}` });
+                showLoading(false);
                 return false;
             }
             if (await targetReachedCheck(robotName)) {
@@ -1198,11 +1211,12 @@ async function homeDriveEnded(ws, robotName, { attemptId, stale = () => false, s
             await new Promise(r => setTimeout(r, 2000));
         }
         logStartupEvent(attemptId, 'home.drive', { outcome: 'timeout', detail: `attempt ${attempt}/${HOME_DRIVE_ATTEMPTS}, ${HOME_DRIVE_MS / 1000} s` });
-        if (attempt >= HOME_DRIVE_ATTEMPTS) break;
+        if (attempt >= HOME_DRIVE_ATTEMPTS || cancelled() || stale()) break;
         sendCommand(navCommands.go(robotName, LAUNCH_COMMANDS.DOCK_STATION), { attemptId, stage: 'home_retry' });
     }
-    sendCommand(navCommands.stop(robotName), { attemptId, stage: 'home_cancel' });
     showLoading(false);
+    if (cancelled() || stale()) return false;   // the operator's own command already stopped the drive
+    sendCommand(navCommands.stop(robotName), { attemptId, stage: 'home_cancel' });
     if (state) homeFailedProcedure(ws, state, robotName);   // not awaited: it lasts until the operator acts
     return false;
 }
@@ -1417,6 +1431,7 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
 }
 
 export async function robotPowerOffClick(ws, state, do_check = true, attemptId = newStartupAttemptId()) {
+    cancelHome();
 
     logStartupEvent(attemptId, 'shutdown.begin', { pipelineState: state.pipelineState, doCheck: do_check });
     if (state.startFailed) setStartFailed(ws, state, false);
@@ -1458,6 +1473,7 @@ export async function robotHomeClick(ws, state, robotName, { sendDock = true, ba
         return false;
     }
     cancelTourStart();   // a waiting tour start sends no further "start"
+    cancelHome();        // a new Home ends the wait of an older one
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
@@ -1590,6 +1606,7 @@ const pauseNodes = robotName => [`/${robotName}/speech2text`, `/${robotName}/tex
 
 // true = PAUSED and every speech/autonomy node is gone; false = not paused (state unchanged, popup shown).
 export async function pauseProcedures(ws, state, robotName) {
+    cancelHome();
     const attemptId = newStartupAttemptId();
     logStartupEvent(attemptId, 'pause.begin', { pipelineState: state.pipelineState, detail: `mode=${state.startMode}` });
     // false = not paused; the caller then reads pipelineState (INIT here) and shows Avvia.
@@ -1762,12 +1779,14 @@ export async function restartAuto(ws, state, robotName) {
 // A display-only page (defect 5) does not see the emergency itself: when the kiosk moves the state to
 // RECOVERY_FROM_EMERGENCY (main.js), a procedure started on this page stops sending commands too.
 export function noteEmergencyElsewhere() {
+    cancelHome();
     emergencyCount++;
     cancelTourStart();
     homeFailedRun = 0;
 }
 
 export async function emergencyButtonPressed(ws, state, robotName) {
+    cancelHome();
     emergencyCount++;   // a running Start / Riprendi / Pausa stops (beginProcedure)
     endHomeFailed(ws, state, 'emergency');   // the operator proceeds: no more "Non riesco a tornare in base" (decision B)
     cancelTourStart();   // a waiting tour start sends no further "start"

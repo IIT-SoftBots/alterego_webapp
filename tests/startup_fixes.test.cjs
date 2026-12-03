@@ -1697,6 +1697,38 @@ async function testAutoPowerOffNeedsFreshReading() {
     assert.ok(!w3.log.events.some(e => e.event === 'shutdown.begin'), 'state changed during the wait: no power-off');
 }
 
+// Review round 4 (item 2): a Home the operator cancelled (Pausa, Navigazione go / Interrompi, Spegni) during the drive
+// is not retried and does not end in the "Non riesco a tornare in base" procedure.
+async function testHomeCancelledNoRetry() {
+    const ws = { send() {} };
+    const retry = w => w.log.commands.some(c => /move_base\/cancel.*target_location std_msgs\/String "data: .DOCK_STATION"/.test(c));
+    for (const how of ['pause', 'navigate', 'interrupt', 'poweroff', 'state']) {
+        let t = 0, polls = 0, w;
+        class FakeDate extends Date { static now() { return t; } }
+        const state = { pipelineState: 3, startMode: 'full' };
+        w = await loadWorkflow({ present: new Set([TTS, STT]), globals: { Date: FakeDate }, battery: { getPowerAlert: () => false },
+            api: { targetReachedCheck: async () => {
+                t += 2000; polls++;
+                if (polls === 310) {   // after the first 10 min, during the retry
+                    if (how === 'pause') w.wf.pauseProcedures(ws, state, R);
+                    if (how === 'navigate') w.wf.navigateTo(ws, state, R, 'Mostra1');
+                    if (how === 'interrupt') w.wf.stopNavigation(ws, state, R, 'interrupt');
+                    if (how === 'poweroff') w.wf.robotPowerOffClick(ws, state, false);
+                    if (how === 'state') state.pipelineState = 4;
+                }
+                return polls > 2000;
+            } } });
+        const home = w.wf.robotHomeClick(ws, state, R);
+        await Promise.race([home, new Promise(r => setTimeout(r, 3000))]);
+        await new Promise(r => setTimeout(r, 30));
+        const retries = w.log.commands.filter(c => /move_base\/cancel.*target_location std_msgs\/String "data: .DOCK_STATION"/.test(c)).length;
+        assert.ok(retries <= 1 && polls < 320, `${how}: no further wait or retry after the cancel (${polls} polls, ${retries} retries)`);
+        assert.ok(!w.log.popups.includes('Non riesco a tornare in base'), `${how}: no failed-home procedure`);
+        assert.ok(!state.homeFailed, `${how}: homeFailed not set`);
+        assert.ok(!w.log.calls.includes('docking'), `${how}: no docking`);
+    }
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1713,7 +1745,7 @@ const TESTS = [
     testFallbackNotDuringHome, testPowerReadingAppliedOnce,
     testLowBatteryRefusesStart, testOnlyKioskActs, testWritesFollowTheNewSocket,
     testLowBatteryHomeRetriedAfterBusy, testMaintenanceMode,
-    testAutoPowerOffNeedsFreshReading
+    testAutoPowerOffNeedsFreshReading, testHomeCancelledNoRetry
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
