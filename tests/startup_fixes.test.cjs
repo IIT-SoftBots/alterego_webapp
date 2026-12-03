@@ -299,17 +299,26 @@ async function testBatteryAge() {
 // P0-8 (owner 2026-12-03): charging is disabled (batteries swapped by hand). Low battery at the dock: the robot still
 // says it is tired, but no automatic power-off, even with the Settings switch on. (Before P0-8 this test asserted
 // the power-off: it would now defend a component the owner disabled.)
+// Owner 2026-12-03 ~15:00 (decision C): the automatic power-off at the dock is back, with the Settings switch.
 async function testLowBatteryShutdownLogged() {
-    const { wf, log } = await loadWorkflow({ present: new Set(),
+    let { wf, log } = await loadWorkflow({ present: new Set(), settings: { autoShutdownOnDock: true },
         battery: { getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
     assert.equal(await wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R), true);
-    await new Promise(r => setTimeout(r, 50));  // robotPowerOffClick was not awaited
-    const skipped = log.events.find(e => e.event === 'shutdown.auto_skipped');
-    assert.ok(skipped, 'shutdown.auto_skipped logged');
-    assert.match(skipped.detail, /^charging_disabled level=12 age_ms=800 /);
-    assert.ok(skipped.detail.length <= 160);
-    assert.ok(has(log.launches, /launch_say_tired$/), 'still says it is tired');
-    assert.ok(!log.events.some(e => e.event === 'shutdown.auto' || e.event === 'shutdown.begin'), 'no automatic power-off');
+    await new Promise(r => setTimeout(r, 50));  // robotPowerOffClick is not awaited
+    const auto = log.events.find(e => e.event === 'shutdown.auto');
+    assert.ok(auto, 'shutdown.auto logged');
+    assert.match(auto.detail, /^reason=low_battery_docked level=12 age_ms=800 /);
+    assert.ok(auto.detail.length <= 160);
+    assert.ok(log.order.indexOf('shutdown.auto') < log.order.findIndex(c => /launch_say_tired$/.test(c)), 'logged before SAY_TIRED');
+    const begin = log.events.find(e => e.event === 'shutdown.begin');
+    assert.equal(begin && begin.id, auto.id, 'switch on: both PCs power off (same attemptId)');
+    // Switch off: no power-off, logged.
+    ({ wf, log } = await loadWorkflow({ present: new Set(), settings: { autoShutdownOnDock: false },
+        battery: { getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } }));
+    assert.equal(await wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R), true);
+    await new Promise(r => setTimeout(r, 50));
+    assert.ok(!log.events.some(e => e.event === 'shutdown.begin'), 'switch off: no power-off');
+    assert.match(log.events.find(e => e.event === 'shutdown.auto_skipped').detail, /^setting=off level=12 /);
 }
 
 async function testRetryAfterFailedStart() {
