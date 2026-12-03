@@ -1571,6 +1571,31 @@ async function testWritesFollowTheNewSocket() {
     assert.equal(live.readyState, 1);
 }
 
+// Review defect 10: the low-battery home refused as "busy" (a Riprendi / Pausa / Home check was running) must be
+// tried again by the monitor; it was marked handled and never ran that WORK_MODE period.
+async function testLowBatteryHomeRetriedAfterBusy() {
+    const intervals = [];
+    let release, checks = 0;
+    const b = { need: false };
+    const w = await loadWorkflow({ present: new Set([TTS, STT]),
+        battery: { timerIsSet: () => true, getNeedCharge: () => b.need, getPowerAlert: () => false, checkNeedChargeTrigger: () => false, checkPowerAlertTrigger: () => false },
+        api: { isRosMasterUp: () => ++checks === 1 ? new Promise(r => { release = r; }) : Promise.resolve(true), targetReachedCheck: async () => true },
+        globals: { setInterval: fn => { intervals.push(fn); return 1; }, clearInterval() {} } });
+    const ws = { send() {} };
+    const state = { pipelineState: 3, startMode: 'full' };
+    w.wf.ensurePowerMonitor(ws, state, R);
+    const pause = w.wf.pauseProcedures(ws, state, R);   // its master check is still running
+    await waitFor(() => !!release);
+    b.need = true;
+    await intervals[0]();                                  // low-battery home -> busy
+    assert.ok(w.log.events.some(e => e.event === 'home.busy'), 'refused as busy');
+    release(true); await pause;
+    state.pipelineState = 3;
+    await intervals[0]();
+    await new Promise(r => setTimeout(r, 30));
+    assert.ok(w.log.commands.some(c => /target_location.*DOCK_STATION/.test(c)), 'the monitor tries the home again');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1585,7 +1610,8 @@ const TESTS = [
     testAvviaKillsWaitingLaunches, testKillWaitingLaunchesShell, testEndChargeCleanupBeforeReload,
     testEndOfChargeRestartDisabled, testPowerMonitorLevels, testApplyPowerStatus,
     testFallbackNotDuringHome, testPowerReadingAppliedOnce,
-    testLowBatteryRefusesStart, testOnlyKioskActs, testWritesFollowTheNewSocket
+    testLowBatteryRefusesStart, testOnlyKioskActs, testWritesFollowTheNewSocket,
+    testLowBatteryHomeRetriedAfterBusy
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

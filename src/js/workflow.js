@@ -66,8 +66,8 @@ async function poweroffNUCs(ws, attemptId) {
 }
 
 // Home with the screen updated (battery return, tour return). sendDock false: the tour already sent DockStation.
-function homeAndShow(ws, state, robotName, sendDock = true, battery = false) {
-    robotHomeClick(ws, state, robotName, { sendDock, battery });
+function homeAndShow(ws, state, robotName, sendDock = true, battery = false, lowBattery = false) {
+    robotHomeClick(ws, state, robotName, { sendDock, battery, lowBattery });
     state.isRunning = false;
     ws.send(JSON.stringify({ type: 'stateUpdate', data: { isRunning: false } }));
     updateUI(state);
@@ -212,7 +212,7 @@ export async function needChargeHome(ws, state, robotName) {
     } else if (isTourGoHome(st)) {
         tourHomeDone = true;
         logStartupEvent(newStartupAttemptId(), 'tour.home', { detail: `reason=${st.go_home} auto_restart=true path=need_for_charge` });
-        homeAndShow(ws, state, robotName, false, true);
+        homeAndShow(ws, state, robotName, false, true, true);
         return 'tour_home';
     } else if (st && TOUR_DRIVING.includes(st.state)) {
         tourHomeDeadline = Date.now() + TOUR_HOME_TIMEOUT_MS;
@@ -221,7 +221,7 @@ export async function needChargeHome(ws, state, robotName) {
     } else {
         logStartupEvent(newStartupAttemptId(), 'battery.home_webapp', { detail: `tour=${st ? st.state : 'none'} homing=${!!fresh}` });
         if (!fresh) await sayTiredBeforeHome(robotName);   // homing: the autonomy node says it while the base drives
-        homeAndShow(ws, state, robotName, true, !!fresh);
+        homeAndShow(ws, state, robotName, true, !!fresh, true);
         return 'webapp';
     }
 }
@@ -1440,10 +1440,17 @@ export async function robotPowerOffClick(ws, state, do_check = true, attemptId =
 // with AUTONOMY.ENABLED the final return belongs to the autonomy tour program (owner, 2026-11-30).
 // P0-4 (audit 2026-12-03): Home and the docking are in the emergency guard (beginProcedure, as Start / Riprendi /
 // Pausa): after a press their commands are refused and DOCKED is never written over RECOVERY_FROM_EMERGENCY.
-export async function robotHomeClick(ws, state, robotName, { sendDock = true, battery = false } = {}) {
+// lowBattery: started by the low-battery rule (needChargeHome); battery: the autonomy node is "homing".
+export async function robotHomeClick(ws, state, robotName, { sendDock = true, battery = false, lowBattery = false } = {}) {
     const attemptId = newStartupAttemptId();
     const stale = beginProcedure(attemptId);
-    if (!(await masterReadyOrReset(ws, state, attemptId, 'home'))) return false;
+    const ready = await masterReadyOrReset(ws, state, attemptId, 'home');
+    if (!ready) {
+        // Review defect 10: the low-battery home was refused as busy (another check was running): it did not run,
+        // so the monitor may try again on its next poll. Only on busy: a refused master goes to INIT anyway.
+        if (ready === null && lowBattery) needChargeHandled = false;
+        return false;
+    }
     cancelTourStart();   // a waiting tour start sends no further "start"
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
@@ -1469,12 +1476,13 @@ export async function robotHomeClick(ws, state, robotName, { sendDock = true, ba
 // The check can take up to 6 s (isRosMasterUp timeout): the spinner goes up at once, so the operator sees that the tap
 // was taken and a second tap cannot start the same procedure twice (the overlay covers the buttons). Master up or
 // unknown: the spinner stays, the procedure keeps it and takes it down at its end. Refused: taken down here.
-// preflightRunning: a second check while one is running (another tap that got through) is refused as "busy".
+// preflightRunning: a second check while one is running (another tap that got through) is refused as "busy"
+// (returns null; false = master refused).
 let preflightRunning = false;
 async function masterReadyOrReset(ws, state, attemptId, action) {
     if (preflightRunning) {
         logStartupEvent(attemptId, `${action}.busy`, { stage: 'ros_master', outcome: 'skipped', pipelineState: state.pipelineState });
-        return false;
+        return null;
     }
     preflightRunning = true;
     showLoading(true);
