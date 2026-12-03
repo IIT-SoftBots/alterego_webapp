@@ -565,9 +565,9 @@ function setNav(ws, state, data) {
 
 // Direct target. Only in WORK_MODE after a full or tour start (navigation runs; not static, balance or paused).
 export async function navigateTo(ws, state, robotName, target, attemptId = newStartupAttemptId()) {
-    cancelHome();
     if (!NAVIGATION_TARGETS.includes(target)) return false;   // also keeps the shell command to known words
     if (state.pipelineState != STATE.WORK_MODE || (state.startMode && state.startMode !== 'full' && state.startMode !== 'tour')) return false;
+    cancelHome();   // only a target that is sent ends a Home's wait
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }   // old tour nodes (harmless if absent)
     cancelTourStart();   // these commands send the tour "stop" (NAV_STOP): no waiting "start" after them
     setNav(ws, state, { navTarget: target, navMode: 'going' });
@@ -1647,7 +1647,7 @@ const pauseNodes = robotName => [`/${robotName}/speech2text`, `/${robotName}/tex
 
 // true = PAUSED and every speech/autonomy node is gone; false = not paused (state unchanged, popup shown).
 export async function pauseProcedures(ws, state, robotName) {
-    cancelHome();
+    // cancelHome: in stopNavigation below, after the master check (a pause refused as busy cancels nothing).
     const attemptId = newStartupAttemptId();
     logStartupEvent(attemptId, 'pause.begin', { pipelineState: state.pipelineState, detail: `mode=${state.startMode}` });
     // false = not paused; the caller then reads pipelineState (INIT here) and shows Avvia.

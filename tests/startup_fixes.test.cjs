@@ -1761,6 +1761,23 @@ async function testHomeCancelledNoRetry() {
         assert.ok(!state.homeFailed, `${how}: homeFailed not set`);
         assert.ok(!w.log.calls.includes('docking'), `${how}: no docking`);
     }
+    // A refused Navigazione target (unknown, or a static start) does not cancel the Home: it docks.
+    for (const how of ['unknown', 'static']) {
+        let t = 0, polls = 0, w;
+        class FakeDate extends Date { static now() { return t; } }
+        const state = { pipelineState: 3, startMode: 'full' };
+        w = await loadWorkflow({ present: new Set([TTS, STT]), globals: { Date: FakeDate }, battery: { getPowerAlert: () => false },
+            api: { targetReachedCheck: async () => {
+                t += 2000; polls++;
+                if (polls === 3) {
+                    if (how === 'unknown') w.wf.navigateTo(ws, state, R, 'Nowhere');
+                    else w.wf.navigateTo(ws, { ...state, startMode: 'static' }, R, 'Mostra1');
+                }
+                return polls >= 5;
+            } } });
+        await w.wf.robotHomeClick(ws, state, R);
+        assert.ok(!w.log.events.some(e => e.event === 'home.drive' && e.outcome === 'cancelled'), `${how} target refused: the Home goes on`);
+    }
 }
 
 // Review round 4 (item 3): the low-battery drive with the autonomy node "homing": the retry must not send the tour
