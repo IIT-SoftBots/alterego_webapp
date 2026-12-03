@@ -4,8 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 
-function loadServer() {
+function loadServer(saved) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wsstate-'));
+    if (saved !== undefined) fs.writeFileSync(path.join(dir, 'state.json'), saved);
     class Server extends EventEmitter { constructor() { super(); this.clients = new Set(); } }
     const fakeWs = { Server, OPEN: 1 };
     const mod = { exports: {} };
@@ -48,7 +49,24 @@ async function testNavSeqServerOwned() {
     assert.equal(srv.getPageState().navSeq, n);
 }
 
+// Review round 8: a state.json without navSeq (none, a parse failure, the tracked copy) still gives every broadcast a
+// navSeq key, so a kiosk tab drops its old higher value (main.js: Object.assign takes it even if lower) and a Home
+// started after the server restart sees a phone's Interrompi as a cancel.
+async function testNavSeqAfterRestart() {
+    for (const saved of [undefined, '{ broken', JSON.stringify({ isPowered: true, pipelineState: 3 })]) {
+        const { page } = loadServer(saved);
+        const kioskState = { navSeq: 7 };   // the tab's value from before the restart
+        const kiosk = page(), phone = page();
+        Object.assign(kioskState, kiosk.got[0].data);
+        assert.equal(kioskState.navSeq, 0, `saved=${saved}: the first state carries navSeq 0`);
+        const token = kioskState.navSeq;   // a Home starts
+        phone.say({ navMode: 'interrupt', navSeq: 1 });
+        Object.assign(kioskState, kiosk.last());
+        assert.ok(kioskState.navSeq > token, `saved=${saved}: the phone's Interrompi cancels (${kioskState.navSeq} > ${token})`);
+    }
+}
+
 (async () => {
-    for (const t of [testNavSeqServerOwned]) await t();
+    for (const t of [testNavSeqServerOwned, testNavSeqAfterRestart]) await t();
     console.log('websocket state tests passed');
 })().catch(e => { console.error(e); process.exit(1); });

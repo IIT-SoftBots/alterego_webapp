@@ -26,6 +26,7 @@ if (fs.existsSync(stateFile)) {
     }
 }
 delete pageState.power;   // a battery reading from before a restart is not a reading (power-monitor.js)
+pageState.navSeq = Number(pageState.navSeq) || 0;   // review round 8: every broadcast carries navSeq (server-owned)
 
 const wss = new WebSocket.Server({ noServer: true });
 
