@@ -1515,11 +1515,13 @@ async function testLowBatteryRefusesStart() {
 // opened from another machine only displays. Also the failed-home speech: only the kiosk speaks.
 async function testOnlyKioskActs() {
     const ws = { send() {} };
-    for (const [host, acts] of [['localhost', true], ['127.0.0.1', true], ['192.168.88.111', false], ['adriano.local', false]]) {
+    // The kiosk: localhost / 127.0.0.1 (any port), or port 80 (no port: main.js then uses ws://localhost:3000).
+    for (const [host, port, acts] of [['localhost', '3000', true], ['127.0.0.1', '', true], ['192.168.88.111', '', true],
+        ['192.168.88.111', '3000', false], ['adriano.local', '3001', false]]) {
         const intervals = [];
         const w = await loadWorkflow({ present: new Set([TTS, STT]),
             battery: { timerIsSet: () => true, getNeedCharge: () => true, getPowerAlert: () => true, checkNeedChargeTrigger: () => false, checkPowerAlertTrigger: () => false },
-            globals: { location: { hostname: host }, setInterval: fn => { intervals.push(fn); return intervals.length; }, clearInterval() {} } });
+            globals: { location: { hostname: host, port }, setInterval: fn => { intervals.push(fn); return intervals.length; }, clearInterval() {} } });
         const state = { pipelineState: 3, startMode: 'full' };
         assert.equal(w.wf.ensurePowerMonitor(ws, state, R), acts, `${host}: monitor`);
         for (const f of intervals) await f();
@@ -1529,7 +1531,7 @@ async function testOnlyKioskActs() {
     // A Home started on a display-only page stops sending commands once the kiosk reports the emergency.
     {
         let release;
-        const w = await loadWorkflow({ present: new Set([TTS, STT]), globals: { location: { hostname: '192.168.88.111' } },
+        const w = await loadWorkflow({ present: new Set([TTS, STT]), globals: { location: { hostname: '192.168.88.111', port: '3000' } },
             api: { targetReachedCheck: () => new Promise(r => { release = r; }) } });
         const state = { pipelineState: 3, startMode: 'full' };
         const home = w.wf.robotHomeClick(ws, state, R);
@@ -1540,8 +1542,9 @@ async function testOnlyKioskActs() {
         assert.ok(!w.log.calls.includes('docking'), 'remote page: no docking');
     }
     for (const [host, acts] of [['localhost', true], ['192.168.88.111', false]]) {
+        const port = acts ? '' : '3000';
         // A failed drive home seen from another screen (homeFailed set): only the kiosk speaks.
-        const w2 = await loadWorkflow({ present: new Set([TTS, STT]), battery: { getPowerAlert: () => false }, globals: { location: { hostname: host } } });
+        const w2 = await loadWorkflow({ present: new Set([TTS, STT]), battery: { getPowerAlert: () => false }, globals: { location: { hostname: host, port } } });
         const st = { pipelineState: 3, homeFailed: true };
         assert.equal(w2.wf.resumeHomeFailed(ws, st, R, false), acts, `${host}: resume`);
         await new Promise(r => setTimeout(r, 30));
@@ -1561,6 +1564,8 @@ async function testWritesFollowTheNewSocket() {
     for (const call of ['ensurePowerMonitor', 'resumeHomeFailed', 'handleMainButtonClick', 'handleSecondButtonClick', 'restartAuto'])
         for (const m of src.matchAll(new RegExp(`${call}\\((\\w+)`, 'g'))) assert.equal(m[1], 'liveWs', `main.js passes the live socket to ${call}`);
     assert.ok(/getWs: \(\) => liveWs/.test(src), 'settings panel gets the live socket');
+    // Review defect 5 follow-up: a display-only page counts an emergency on the change to RECOVERY only.
+    if (/noteEmergencyElsewhere/.test(src)) assert.ok(/!wasEmergency && !isKioskPage\(\)\) noteEmergencyElsewhere/.test(src), 'edge, not level');
     const api = await loadModule('api.js', {
         './batterymonitor.js': { batteryMonitor: {} },
         './constants.js': { NUC_BASE_IP: '', ROS_CATKIN_WS: '', ROS_HOSTNAME: '', ROS_IP: '', ROS_MASTER_URI: '', ROS_SRC_FOLDER: '', ROS_COMMANDS: {}, LAUNCH_COMMANDS: {} },

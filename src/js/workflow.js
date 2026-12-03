@@ -237,9 +237,12 @@ let homeRunning = 0;   // robotHomeClick in progress (button, battery or tour re
 let emergencyLevelPending = false;
 
 // Review defect 5: every open page ran a monitor and acted on it (two Homes, two CLEANUPs from two screens).
-// Only the kiosk page (the robot's own screen, served on localhost) acts; other pages only display the readings
-// (applyPowerStatus in main.js). ponytail: no location (node tests) counts as the kiosk.
-export const isKioskPage = () => typeof location === 'undefined' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+// Only the kiosk page (the robot's own screen) acts; other pages only display the readings (applyPowerStatus in
+// main.js). The kiosk is the page on localhost / 127.0.0.1, or on port 80 (no port in the URL): main.js connects
+// such a page to ws://localhost:3000, which works only in a browser on the vision PC itself. A page from another
+// machine has an explicit port (:3000, :3001). ponytail: no location (node tests) counts as the kiosk.
+export const isKioskPage = () => typeof location === 'undefined' || !location.port ||
+    location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 
 async function startPowerMonitor(ws, state, robotName){
     const POLLING_INTERVAL = 1500;

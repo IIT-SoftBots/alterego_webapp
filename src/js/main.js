@@ -67,6 +67,7 @@ function initWebSocket() {
                 state.power = newState.power;
                 return;   // a reading only: no popup handling (it would close a local popup every 2 s)
             }
+            const wasEmergency = state.pipelineState === STATE.RECOVERY_FROM_EMERGENCY;
             Object.assign(state, newState, {
                 uiState: { ...state.uiState, ...(newState.uiState || {}) }
             });
@@ -74,7 +75,8 @@ function initWebSocket() {
             // Review defect 5: only the kiosk acts. It starts its monitor also when another screen started the robot;
             // another screen stops its own running procedure when the kiosk saw the emergency.
             if (pageReady && [STATE.WORK_MODE, STATE.PAUSED, STATE.DOCKED].includes(state.pipelineState)) ensurePowerMonitor(liveWs, state, robotName);
-            if (newState.pipelineState === STATE.RECOVERY_FROM_EMERGENCY && !isKioskPage()) noteEmergencyElsewhere();
+            // Only on the change to RECOVERY_FROM_EMERGENCY: a full-state echo while already there is no new press.
+            if (newState.pipelineState === STATE.RECOVERY_FROM_EMERGENCY && !wasEmergency && !isKioskPage()) noteEmergencyElsewhere();
             // Another screen's drive home failed: the kiosk says the procedure (decision B, review defect 5).
             if (newState.homeFailed && pageReady) resumeHomeFailed(liveWs, state, robotName, false);
 
