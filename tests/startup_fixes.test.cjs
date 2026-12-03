@@ -1176,10 +1176,16 @@ async function testKillWaitingLaunchesShell() {
     const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return false; } };
     const start = (script) => { const c = spawn('bash', ['-c', script], { detached: true, stdio: 'ignore' }); c.unref(); return c.pid; };
     const pids = [];
-    const run = (rosnodeExit) => {
-        fs.writeFileSync(path.join(dir, 'rosnode'), `#!/bin/sh\nexit ${rosnodeExit}\n`, { mode: 0o755 });
-        return execSync(`bash -c '${cmd}'`, { env: { ...process.env, COLUMNS: '80', PATH: `${dir}:${process.env.PATH}` } }).toString().trim();
-    };
+    // The master is judged by a TCP connect to ROS_MASTER_URI (review defect 2): a listening port = up, a closed
+    // port = refused (no master), an address that never answers = unknown (hung master or network).
+    const net = require('node:net');
+    const master = net.createServer().listen(0, '127.0.0.1');
+    await new Promise(r => master.once('listening', r));
+    const closed = await new Promise(r => { const t = net.createServer().listen(0, '127.0.0.1', () => { const p = t.address().port; t.close(() => r(p)); }); });
+    const URI = { up: `http://127.0.0.1:${master.address().port}`, refused: `http://127.0.0.1:${closed}/`, hung: 'http://10.255.255.1:11311' };
+    // rosnode always fails here: the old check (timeout 3 rosnode list) would read every case as "no master".
+    fs.writeFileSync(path.join(dir, 'rosnode'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const run = (uri) => execSync(`bash -c '${cmd}'`, { env: { ...process.env, ROS_MASTER_URI: uri, COLUMNS: '80', PATH: `${dir}:${process.env.PATH}` } }).toString().trim();
     try {
         // roslaunch waiting for a master: one process, no child (exec -a sets its command line).
         const waiting = start('exec -a "python3 /opt/ros/noetic/bin/roslaunch --wait alterego_robot imu.launch" sleep 300');
@@ -1196,10 +1202,12 @@ async function testKillWaitingLaunchesShell() {
         const node = Number(execSync(`pgrep -f "__name:=wheels_controller"`).toString().trim().split('\n')[0]);
         assert.ok(alive(node), 'fake node runs');
         pids.push(node);
-        assert.equal(run(0), 'waiting_launches=master_up', 'master up: nothing');
+        assert.equal(run(URI.up), 'waiting_launches=master_up', 'master up: nothing');
+        assert.equal(run(URI.hung), 'waiting_launches=master_unknown', 'master not answering: unknown, nothing killed');
+        assert.equal(run(''), 'waiting_launches=master_unknown', 'no ROS_MASTER_URI: unknown, nothing killed');
         await new Promise(r => setTimeout(r, 200));
-        assert.ok([waiting, wrapper, waitThen, running, node].every(alive), 'master up: every process alive');
-        const out = run(1);
+        assert.ok([waiting, wrapper, waitThen, running, node].every(alive), 'master up or unknown: every process alive');
+        const out = run(URI.refused);
         assert.match(out, /^waiting_launches_killed=\d+$/, out);
         await new Promise(r => setTimeout(r, 500));
         assert.ok(!alive(waiting), 'waiting roslaunch killed');
@@ -1210,6 +1218,7 @@ async function testKillWaitingLaunchesShell() {
     } finally {
         for (const p of pids) { try { process.kill(-p, 'SIGKILL'); } catch (e) { /* gone */ } try { process.kill(p, 'SIGKILL'); } catch (e) { /* gone */ } }
         try { execSync('pkill -KILL -f "__name:=wheels_controller"; true'); } catch (e) { /* none */ }
+        master.close();
     }
 }
 

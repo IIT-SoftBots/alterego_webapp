@@ -643,7 +643,7 @@ async function deactivateRobot(ws) {
 // P0-5 (audit 2026-12-03): launches still waiting for a master (roslaunch --wait) survive an emergency or a failed
 // Riprendi / Home and joined the next Avvia's master before the IMU check and the warnings. Avvia now ends them first,
 // on the base and on the vision PC. Owner's condition: kill only what cannot make the robot move by being killed.
-// - Only with no master (rosnode list fails): a launch waiting for a master has then started no node.
+// - Only with no master (its port refuses the connection): a launch waiting for a master has then started no node.
 // - roslaunch starts its nodes as its own child processes, each with a "__name:=" argument, and only after the
 //   master answers (wait_for_master loop in roslaunch's _launch_master runs before any node is spawned).
 //   A matching process is killed only when no descendant of it carries "__name:=": a waiting roslaunch, its
@@ -651,7 +651,11 @@ async function deactivateRobot(ws) {
 //   wrapper above one, is never touched, also when its master is gone. The whole command line is read from
 //   /proc/<pid>/cmdline: "ps -o args=" cuts it at $COLUMNS (80), and a long node line lost its __name:= (review 2026-12-03).
 // INT for roslaunch (KeyboardInterrupt), TERM for the bash wrappers (they ignore INT). No single quotes (bash -c '...').
-export const KILL_WAITING_LAUNCHES = 'if timeout 3 rosnode list >/dev/null 2>&1; then echo waiting_launches=master_up; else ' +
+// The master check (review defect 2): a TCP connect to the master's host and port from ROS_MASTER_URI. Connected:
+// master_up, nothing killed. No answer within 2 s (exit 124: hung or slow master, slow network): master_unknown,
+// nothing killed. Only a connection that fails at once (refused, no route) means "no master" and allows the kill.
+export const KILL_WAITING_LAUNCHES = 'hp=${ROS_MASTER_URI#*://}; hp=${hp%%/*}; if [ -z "${hp%%:*}" ]; then rc=124; else timeout 2 bash -c "</dev/tcp/${hp%%:*}/${hp##*:}" 2>/dev/null; rc=$?; fi; ' +
+    'if [ $rc -eq 0 ]; then echo waiting_launches=master_up; elif [ $rc -eq 124 ]; then echo waiting_launches=master_unknown; else ' +
     'has_node() { for c in $(pgrep -P $1); do tr "\\0" " " < /proc/$c/cmdline 2>/dev/null | grep -q "__name:=" && return 0; has_node $c && return 0; done; return 1; }; ' +
     'n=0; for p in $(pgrep -f "[r]oslaunch --wait"); do has_node $p || { kill -INT $p 2>/dev/null; kill -TERM $p 2>/dev/null; n=$((n+1)); }; done; ' +
     'echo waiting_launches_killed=$n; fi';
