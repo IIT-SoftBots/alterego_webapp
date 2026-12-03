@@ -1538,7 +1538,7 @@ export async function robotHomeClick(ws, state, robotName, { sendDock = true, ba
     if (fwdDistance === false || abortedByEmergency(stale, attemptId, ws, state)) return false;
 
     // Dock to charging station
-    return await dockingProcedures(ws, state, fwdDistance, robotName, { attemptId, stale });
+    return await dockingProcedures(ws, state, fwdDistance, robotName, { attemptId, stale, manual: !lowBattery && !battery && !tourHome });
     } finally {
         homeRunning--;
         showLoading(false);
@@ -1720,7 +1720,8 @@ export async function pauseProcedures(ws, state, robotName) {
     }
 }
 
-export async function dockingProcedures(ws, state, maxLinDistance, robotName, { attemptId, stale = () => false } = {}) {
+// manual: the Torna in base button (not the low-battery, battery or tour Homes): keeps SAY_TIRED at a low battery.
+export async function dockingProcedures(ws, state, maxLinDistance, robotName, { attemptId, stale = () => false, manual = false } = {}) {
     
     // Kill all movement
     stopRobotMovement(ws, robotName);
@@ -1745,7 +1746,7 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName, { 
             if (level < 20 && !(fresh && level > 0)) {
                 logStartupEvent(newStartupAttemptId(), 'shutdown.auto_skipped', { detail: `reason=no_fresh_reading ${batteryDetail()}` });
             } else if (level < 20) {
-                // Low battery at the dock: the robot STAYS ON and charges (state DOCKED).
+                // Low battery at the dock: the robot says it is tired after a manual Home only, then STAYS ON (state DOCKED).
                 // 2026-11-30 (John): it used to power off both NUCs 15 s later, with no confirmation (seen on 30/11 at 12:18).
                 // Power Off stays available on the Spegni button. The old automatic power-off runs only with the
                 // Settings switch "Auto power-off at the dock" on (default OFF).
@@ -1755,7 +1756,9 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName, { 
                 const auto = getSetting('autoShutdownOnDock');
                 logStartupEvent(offId, auto ? 'shutdown.auto' : 'shutdown.auto_skipped',
                     { detail: `${auto ? 'reason=low_battery_docked' : getSetting('maintenanceMode') ? 'reason=maintenance' : 'setting=off'} ${batteryDetail()}` });
-                // Owner 2026-12-03 ~17:00: no SAY_TIRED here; the autonomy node said its tired line when homing started.
+                // Owner 2026-12-03 ~17:00: no SAY_TIRED after a low-battery / battery / tour Home (the autonomy node
+                // said its tired line when homing started). Decision H: the manual Torna in base keeps it (review round 7).
+                if (manual) sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.SAY_TIRED}`);
                 if (auto) {
                     const before = state.pipelineState;
                     const pressed = beginProcedure(offId);   // any emergency press from now on

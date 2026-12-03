@@ -661,6 +661,28 @@ async function testNeedChargeHome() {
 }
 
 
+// Review round 7 (item 3), owner decision H: the manual Torna in base is unchanged, so a manual Home that docks at
+// 15 % still says SAY_TIRED. The low-battery Homes (webapp path, homing path) do not.
+async function testDockSayTiredManualOnly() {
+    const ws = { send() {} };
+    const battery = { timerIsSet: () => true, getBatteryLevel: () => 15, getReadingAgeMs: () => 800, getIsDocked: () => true, getPowerAlert: () => false };
+    const settings = { autoShutdownOnDock: false };
+    const tired = w => has(w.log.launches, /launch_say_tired$/);
+    let w = await loadWorkflow({ present: new Set([TTS, STT]), battery, settings });
+    assert.equal(await w.wf.robotHomeClick(ws, { pipelineState: 3, startMode: 'full' }, R), true);
+    assert.ok(tired(w), 'manual Home at 15 %: SAY_TIRED at the dock');
+    w = await loadWorkflow({ present: new Set([TTS, STT]), battery, settings });
+    assert.equal(await w.wf.needChargeHome(ws, { pipelineState: 3, startMode: 'full' }, R), 'webapp');
+    await waitFor(() => w.log.events.some(e => /^shutdown\.auto/.test(e.event)));
+    assert.ok(w.log.events.some(e => /^shutdown\.auto/.test(e.event)), 'low-battery Home reached the dock check');
+    assert.deepEqual(lowBatterySpeech(w), [], 'low-battery Home: no SAY_TIRED');
+    w = await loadWorkflow({ present: new Set([TTS, STT]), battery, settings, autonomy: true, tourOut: { value: tourMsg({ state: 'IDLE', go_home: null }) } });
+    assert.equal(await w.wf.needChargeHome(ws, { pipelineState: 3, startMode: 'full' }, R), 'webapp');
+    await waitFor(() => w.log.events.some(e => /^shutdown\.auto/.test(e.event)));
+    assert.ok(w.log.events.some(e => /^shutdown\.auto/.test(e.event)), 'homing Home reached the dock check');
+    assert.deepEqual(lowBatterySpeech(w), [], 'homing Home: no SAY_TIRED');
+}
+
 // Owner 2026-12-03 ~17:00: a low-battery Home WITHOUT the autonomy node is silent: no tired line, no SAY_TIRED, no
 // SAY_MOVE_OVER (logged battery.tired_line skipped_no_autonomy). The arm still clears before DockStation. The manual
 // Home button keeps SAY_MOVE_OVER as before.
@@ -2109,7 +2131,7 @@ const TESTS = [
     testEndOfChargeRestartDisabled, testPowerMonitorLevels, testApplyPowerStatus,
     testFallbackNotDuringHome, testPowerReadingAppliedOnce,
     testLowBatteryRefusesStart, testOnlyKioskActs, testWritesFollowTheNewSocket,
-    testLowBatteryHomeRetriedAfterBusy, testMaintenanceMode,
+    testLowBatteryHomeRetriedAfterBusy, testMaintenanceMode, testDockSayTiredManualOnly,
     testAutoPowerOffNeedsFreshReading, testHomeCancelledNoRetry,
     testHomingRetryKeepsHoming, testNoAutoHomeAfterAcknowledgedFailure,
     testTourHomeRetriedAfterBusy, testHomeFailedEchoIgnored, testTourHomeRetryResetOnRestart,
