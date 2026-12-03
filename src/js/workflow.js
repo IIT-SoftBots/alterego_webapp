@@ -1744,7 +1744,7 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName, { 
             if (level < 20 && !(fresh && level > 0)) {
                 logStartupEvent(newStartupAttemptId(), 'shutdown.auto_skipped', { detail: `reason=no_fresh_reading ${batteryDetail()}` });
             } else if (level < 20) {
-                // Low battery at the dock: the robot says it is tired, then STAYS ON and charges (state DOCKED).
+                // Low battery at the dock: the robot STAYS ON and charges (state DOCKED).
                 // 2026-11-30 (John): it used to power off both NUCs 15 s later, with no confirmation (seen on 30/11 at 12:18).
                 // Power Off stays available on the Spegni button. The old automatic power-off runs only with the
                 // Settings switch "Auto power-off at the dock" on (default OFF).
@@ -1754,7 +1754,7 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName, { 
                 const auto = getSetting('autoShutdownOnDock');
                 logStartupEvent(offId, auto ? 'shutdown.auto' : 'shutdown.auto_skipped',
                     { detail: `${auto ? 'reason=low_battery_docked' : getSetting('maintenanceMode') ? 'reason=maintenance' : 'setting=off'} ${batteryDetail()}` });
-                sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.SAY_TIRED}`);
+                // Owner 2026-12-03 ~17:00: no SAY_TIRED here; the autonomy node said its tired line when homing started.
                 if (auto) {
                     const before = state.pipelineState;
                     const pressed = beginProcedure(offId);   // any emergency press from now on
