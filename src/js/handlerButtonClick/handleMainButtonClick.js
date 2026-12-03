@@ -1,7 +1,7 @@
 import { isBaseReady, showSyncedPopup} from '../api.js';
 import { STATE } from '../constants.js';
 import { updateUI } from '../utils.js';
-import { robotPowerOnClick, pauseProcedures, restartFromPauseProcedures, endChargeProcedures, startTour } from '../workflow.js';
+import { robotPowerOnClick, pauseProcedures, restartFromPauseProcedures, endChargeProcedures, startTour, lowBatteryRefusal } from '../workflow.js';
 import { logStartupEvent, newStartupAttemptId } from '../startupLog.js';
 
 let mainButtonBusy = false;
@@ -79,6 +79,9 @@ export async function handleMainButtonClick(ws, state, robotName) {
             state.pipelineState == STATE.RECOVERY_FROM_EMERGENCY ||
             state.startFailed){
             handled = true;
+            // Review round 4 (item 8): low battery -> refused before anything else (DOCKED ran endChargeProcedures:
+            // CLEANUP, reload, "si sposterà indietro"); isPowered unchanged.
+            if (await lowBatteryRefusal(ws, attemptId)) return null;
             
             // First popup - Global warning
             const warnAnsw = await showSyncedPopup(ws, {

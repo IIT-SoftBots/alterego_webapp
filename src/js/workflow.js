@@ -1390,6 +1390,17 @@ function setStartFailed(ws, state, stage) {
 
 // mode: 'full' (normal start), 'balance' (stand and balance, no navigation),
 // 'static' (no motion: roscore, face tracking, speech). Retry keeps the mode of the failed start.
+// Owner decision A: need_for_charge true -> the start is refused (batteries are swapped by hand). Only on a real
+// reading (timerIsSet); without one the start waits for it as before. Checked by the Avvia button first (review
+// round 4, item 8: before endChargeProcedures and before isPowered is set), by restartAuto, and by
+// robotPowerOnClick for every other start path. isPowered is not touched (DOCKED: the robot is still on).
+export async function lowBatteryRefusal(ws, attemptId = newStartupAttemptId()) {
+    if (!(batteryMonitor.timerIsSet() && batteryMonitor.getNeedCharge())) return false;
+    logStartupEvent(attemptId, 'startup.refused', { stage: 'battery', detail: batteryDetail() });
+    await showSyncedPopup(ws, { title: 'Batteria scarica', text: 'Batteria scarica: cambiare la batteria prima di avviare Adriano.', icon: 'warning' });
+    return true;
+}
+
 export async function robotPowerOnClick(ws, state, robotName, attemptId = newStartupAttemptId(), mode, autoTour = true) {
 
     // Only straight after a failed stand-up (state persists across reloads; INIT means a full start).
@@ -1397,16 +1408,9 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
     mode = retryStandUp ? (state.startMode || 'full') : (mode || 'full');
     logStartupEvent(attemptId, 'startup.begin', { pipelineState: state.pipelineState, isPowered: state.isPowered,
         detail: `mode=${mode}` + (retryStandUp ? ' retry_from=stand_up' : '') });
-    // Owner 2026-12-03 (decision A): low battery at Avvia -> no start at all (no roscore, no launch). The batteries
-    // are swapped by hand. Only on a real reading (timerIsSet); without one the start waits for it as before.
+    // Owner 2026-12-03 (decision A): low battery at Avvia -> no start at all (no roscore, no launch).
     // Returns null (not false): the button handlers then show no "start not completed" popup on top.
-    if (batteryMonitor.timerIsSet() && batteryMonitor.getNeedCharge()) {
-        logStartupEvent(attemptId, 'startup.refused', { stage: 'battery', detail: batteryDetail() });
-        state.isPowered = false;
-        ws.send(JSON.stringify({ type: 'stateUpdate', data: { isPowered: false } }));
-        await showSyncedPopup(ws, { title: 'Batteria scarica', text: 'Batteria scarica: cambiare la batteria prima di avviare Adriano.', icon: 'warning' });
-        return null;
-    }
+    if (await lowBatteryRefusal(ws, attemptId)) return null;
     const stale = beginProcedure(attemptId);
     setHomeFailedAck(ws, state, false);   // a new start: the automatic low-battery home may run again
     setStartFailed(ws, state, false);
@@ -1783,6 +1787,7 @@ export async function endChargeProcedures(ws, state) {
 }
 
 export async function restartAuto(ws, state, robotName) {
+    if (await lowBatteryRefusal(ws)) return;   // review round 4, item 8: no "si sposterà indietro", no isPowered
 
     // Popup - Info to auto restart
     await showSyncedPopup(ws, {

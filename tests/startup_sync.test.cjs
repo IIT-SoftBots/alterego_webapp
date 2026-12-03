@@ -45,7 +45,7 @@ async function testStartStaysBusy() {
         '../utils.js': { updateUI() { updates++; } },
         '../workflow.js': {
             robotPowerOnClick: async () => { starts++; return startup; },
-            pauseProcedures() {}, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {}
+            pauseProcedures() {}, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {}, lowBatteryRefusal: async () => false
         },
         '../startupLog.js': { logStartupEvent() {}, newStartupAttemptId: () => 'test-attempt' }
     }, { document: { getElementById: () => button } });
@@ -74,7 +74,7 @@ async function testPauseStaysBusy() {
         '../constants.js': { STATE: { INIT: 0, DOCKED: 1, RECOVERY_FROM_EMERGENCY: 2, WORK_MODE: 3, PAUSED: 4 } },
         '../utils.js': { updateUI() {} },
         '../workflow.js': {
-            robotPowerOnClick: async () => true, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {},
+            robotPowerOnClick: async () => true, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {}, lowBatteryRefusal: async () => false,
             pauseProcedures: () => { pauses++; return new Promise(resolve => { resolvePause = resolve; }); }
         },
         '../startupLog.js': { logStartupEvent: (_id, e, f) => events.push(e + (f && f.outcome ? ':' + f.outcome : '')), newStartupAttemptId: () => 't' }

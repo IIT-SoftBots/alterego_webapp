@@ -281,7 +281,7 @@ async function testStartWaitsForBase() {
         '../constants.js': { STATE: { INIT: 0, DOCKED: 1, RECOVERY_FROM_EMERGENCY: 2, WORK_MODE: 3, PAUSED: 4 } },
         '../utils.js': { updateUI() {} },
         '../workflow.js': { robotPowerOnClick: async () => { starts++; return true; },
-            pauseProcedures() {}, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {} },
+            pauseProcedures() {}, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {}, lowBatteryRefusal: async () => false },
         '../startupLog.js': { logStartupEvent() {}, newStartupAttemptId: () => 't' }
     }, { document: { getElementById: () => ({ disabled: false }) } });
     await handler.handleMainButtonClick({ send() {} }, state, R);
@@ -1500,7 +1500,7 @@ async function testLowBatteryRefusesStart() {
         assert.equal(r, null, `${mode}: refused (null)`);
         assert.deepEqual(w.log.popups, ['Batteria scarica']);
         assert.equal(state.pipelineState, 0);
-        assert.equal(state.isPowered, false);
+        assert.equal(state.isPowered, true, 'isPowered unchanged (review round 4, item 8)');
         assert.ok(w.log.events.some(e => e.event === 'startup.refused' && e.stage === 'battery'));
     }
     // Start Tour from Settings: refused the same way.
@@ -1509,17 +1509,34 @@ async function testLowBatteryRefusesStart() {
     // No reading yet: the start runs as before (it waits for the reading later).
     w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), battery: { timerIsSet: () => false, getNeedCharge: () => true } });
     assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'c'), true);
-    // The Avvia button shows no "Avvio non completato" on top of the battery popup.
-    const popups = [];
-    const handler = await loadModule('handlerButtonClick/handleMainButtonClick.js', {
-        '../api.js': { isBaseReady: async () => true, showSyncedPopup: async (_ws, p) => { popups.push(p.title); return true; } },
-        '../constants.js': { STATE: { INIT: 0, DOCKED: 5, RECOVERY_FROM_EMERGENCY: 6, WORK_MODE: 3, PAUSED: 4 } },
-        '../utils.js': { updateUI() {} },
-        '../workflow.js': { robotPowerOnClick: async () => null, pauseProcedures() {}, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {} },
-        '../startupLog.js': { logStartupEvent() {}, newStartupAttemptId: () => 't' }
-    }, { document: { getElementById: () => ({ disabled: false }) } });
-    await handler.handleMainButtonClick({ send() {} }, { pipelineState: 0 }, R);
-    assert.deepEqual(popups, ['Accendi Adriano'], 'only the confirmation, no "Avvio non completato"');
+    // Review round 4 (item 8): the Avvia button checks the battery first: in INIT and in DOCKED no confirmation ("si
+    // sposterà indietro"), no endChargeProcedures, no start, isPowered unchanged, no "Avvio non completato".
+    for (const st of [0, 5]) {
+        const popups = [], calls = [], sent = [];
+        const handler = await loadModule('handlerButtonClick/handleMainButtonClick.js', {
+            '../api.js': { isBaseReady: async () => true, showSyncedPopup: async (_ws, p) => { popups.push(p.title); return true; } },
+            '../constants.js': { STATE: { INIT: 0, DOCKED: 5, RECOVERY_FROM_EMERGENCY: 6, WORK_MODE: 3, PAUSED: 4 } },
+            '../utils.js': { updateUI() {} },
+            '../workflow.js': { robotPowerOnClick: async () => { calls.push('start'); return null; }, pauseProcedures() {}, restartFromPauseProcedures() {},
+                endChargeProcedures() { calls.push('endCharge'); }, startTour() {},
+                lowBatteryRefusal: async () => { popups.push('Batteria scarica'); return true; } },
+            '../startupLog.js': { logStartupEvent() {}, newStartupAttemptId: () => 't' }
+        }, { document: { getElementById: () => ({ disabled: false }) } });
+        const state = { pipelineState: st, isPowered: st === 5 };
+        await handler.handleMainButtonClick({ send: m => sent.push(m) }, state, R);
+        assert.deepEqual(popups, ['Batteria scarica'], `state ${st}: only the battery popup`);
+        assert.deepEqual(calls, [], `state ${st}: no endChargeProcedures, no start`);
+        assert.equal(state.isPowered, st === 5, `state ${st}: isPowered unchanged`);
+        assert.ok(!sent.some(m => /isPowered/.test(m)), `state ${st}: no isPowered sent`);
+    }
+    // restartAuto: refused before its "si sposterà indietro" popup, no isPowered:true.
+    const sent = [];
+    w = await loadWorkflow({ present: new Set(), battery: { timerIsSet: () => true, getNeedCharge: () => true } });
+    const rs = { pipelineState: 0, isPowered: false };
+    await w.wf.restartAuto({ send: m => sent.push(m) }, rs, R);
+    assert.deepEqual(w.log.popups, ['Batteria scarica'], 'restartAuto: only the battery popup');
+    assert.equal(rs.isPowered, false);
+    assert.ok(!sent.some(m => /isPowered/.test(m)), 'restartAuto: no isPowered sent');
 }
 
 // Review defect 5: only the kiosk page (served on localhost / 127.0.0.1) runs the power monitor and acts; a page
