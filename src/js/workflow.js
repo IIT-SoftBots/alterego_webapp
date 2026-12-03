@@ -823,10 +823,12 @@ export async function restartSpeech(ws, robotName, state) {
         return false;
     }
     logStartupEvent(attemptId, 'speech.restart', { outcome: 'dispatched' });
+    const stale = beginProcedure(attemptId);   // review defect 11: an emergency stops its launches (they carry attemptId)
     showLoading(true);
     try {
         sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && rosnode kill /${robotName}/speech2text /${robotName}/text2speech`);
         await new Promise(r => setTimeout(r, 3000));
+        if (abortedByEmergency(stale, attemptId, ws, state)) return false;
         await startAudio(ws, robotName, attemptId);
         return await ensureSpeechReady(robotName, attemptId);
     } finally {

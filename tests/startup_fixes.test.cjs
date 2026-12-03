@@ -944,6 +944,14 @@ async function testRestartSpeechOnlyInWorkMode() {
     const w = await loadWorkflow({ present, onLaunch: relaunching(present) });
     assert.equal(await w.wf.restartSpeech({ send() {} }, R, { pipelineState: 3 }), true, 'WORK_MODE: restarted');
     assert.ok(has(w.log.launches, /rosnode kill .*speech2text/) && has(w.log.launches, /launch_stt/));
+    // Review defect 11: an emergency during the restart -> no speech launch after it.
+    const p2 = new Set([TTS, STT]);
+    const ws = { send() {} };
+    const st = { pipelineState: 3, startMode: 'full' };
+    let w2;
+    w2 = await loadWorkflow({ present: p2, onLaunch: c => { if (/rosnode kill .*speech2text/.test(c)) w2.wf.emergencyButtonPressed(ws, st, R); } });
+    await w2.wf.restartSpeech(ws, R, st);
+    assert.ok(!has(w2.log.launches, /launch_stt|launch_tts/), 'emergency: no speech launch after it');
 }
 
 // P0-6 (audit 2026-12-03): with the tour autostart a Start sends no drive to Mostra1 (7b83e8a). When the tour then
