@@ -190,6 +190,11 @@ export class BatteryMonitor {
         return this.batteryLevel;
     }
 
+    // Time (Date.now()) of the last successful reading; null before the first. A failed read does not change it.
+    getLastUpdateMs(){
+        return this.lastUpdateMs;
+    }
+
     // Age of the last reading in ms; null before the first reading.
     getReadingAgeMs(){
         return this.lastUpdateMs === null ? null : Date.now() - this.lastUpdateMs;

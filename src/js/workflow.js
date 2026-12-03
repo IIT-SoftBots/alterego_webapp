@@ -1759,13 +1759,17 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName, { 
                 if (auto) {
                     const before = state.pipelineState;
                     const pressed = beginProcedure(offId);   // any emergency press from now on
+                    const waitStart = Date.now();
                     await new Promise(r => setTimeout(r, 15000));
                     // Review defect 9: the 15 s are long. An emergency, maintenance mode or the switch turned off,
                     // or another state (Pausa, Avvia, Spegni) in the meantime: no power-off.
                     await loadSettings();
                     // Review round 5 (item 4): the reading again too: still fresh and still under 20 %.
+                    // Review round 7 (item 2): and a NEW one: 1-2 failed reads keep the last level with stale false.
                     const lvl = batteryMonitor.getBatteryLevel();
-                    const stillLow = batteryMonitor.timerIsSet() && !batteryMonitor.getStale() && lvl > 0 && lvl < 20;
+                    const last = batteryMonitor.getLastUpdateMs();
+                    const newReading = last !== null && last > waitStart && Date.now() - last < 5000;
+                    const stillLow = newReading && batteryMonitor.timerIsSet() && !batteryMonitor.getStale() && lvl > 0 && lvl < 20;
                     const why = stale() || pressed() ? 'emergency' : !getSetting('autoShutdownOnDock') ? (getSetting('maintenanceMode') ? 'maintenance' : 'setting_off')
                         : state.pipelineState !== before ? `state_${state.pipelineState}` : !stillLow ? 'no_fresh_low_reading' : '';
                     if (why) {

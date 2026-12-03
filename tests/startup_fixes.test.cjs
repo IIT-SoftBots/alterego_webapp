@@ -58,6 +58,7 @@ async function loadWorkflow({ present, masterUp = true, onLaunch = () => {}, bat
             setShouldAutoRestart(v) { log.autoRestart = v; },
             getBatteryLevel: () => 50, getReadingAgeMs: () => null, getIsCharging: () => false, getIsDocked: () => false,
             getStale: () => false,
+            getLastUpdateMs: () => Date.now() + 1,   // default: a new reading at every look (tests override it)
             ...battery
         } },
         './constants.js': {
@@ -1763,6 +1764,22 @@ async function testAutoPowerOffNeedsFreshReading() {
         assert.equal(r.off, false, `${name} after the wait: no power-off`);
         assert.match(r.skipped, /reason=no_fresh_low_reading after_wait/);
     }
+    // Review round 7 (item 2): the reads fail during the wait (ok:false once or twice: the level stays, stale stays
+    // false, the timer stays set): no new reading, no power-off.
+    const atDock = Date.now() - 800;
+    r = await dock({ timerIsSet: () => true, getBatteryLevel: () => 15, getLastUpdateMs: () => atDock });
+    assert.equal(r.off, false, 'failed reads during the wait: no power-off');
+    assert.match(r.skipped, /reason=no_fresh_low_reading after_wait/);
+    // A new reading 1 s into the wait, then failures for 14 s: too old (5 s at most).
+    let t = 1e6;
+    const b = { last: t - 800 };
+    class FakeDate extends Date { static now() { return t; } }
+    const w4 = await loadWorkflow({ present: new Set(), settings: { autoShutdownOnDock: true },
+        battery: { timerIsSet: () => true, getBatteryLevel: () => 15, getReadingAgeMs: () => 800, getIsDocked: () => true, getLastUpdateMs: () => b.last },
+        globals: { Date: FakeDate, setTimeout: (fn, ms) => { if (ms === 15000) { b.last = t + 1000; t += 15000; } return setTimeout(fn, 0); } } });
+    await w4.wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R);
+    await new Promise(r2 => setTimeout(r2, 30));
+    assert.ok(!w4.log.events.some(e => e.event === 'shutdown.begin'), 'reading 14 s old after the wait: no power-off');
 }
 
 // Review round 4 (item 2): a Home the operator cancelled (Pausa, Navigazione go / Interrompi, Spegni) during the drive
