@@ -593,8 +593,7 @@ async function testNeedChargeHoming() {
     const kill = all.findIndex(c => /rosnode kill \/adriano_autonomy|rosnode kill .*ADRIANO|tour\/command std_msgs\/String "data: stop"/.test(c));
     assert.ok(goHome >= 0 && dock > goHome, `go_home before DockStation (${goHome}, ${dock})`);
     assert.ok(kill > dock, `autonomy stopped only after the drive (${kill} > ${dock})`);
-    assert.ok(!all.some(c => c.includes(w.wf.TIRED_LINE)), 'no webapp tired line: the autonomy node says it');
-    assert.ok(all.slice(0, dock).some(c => /rosnode kill \/robot_adriano\/speech2text|STOP_STT/.test(c)), 'STT off before the drive');
+        assert.ok(all.slice(0, dock).some(c => /rosnode kill \/robot_adriano\/speech2text|STOP_STT/.test(c)), 'STT off before the drive');
     assert.deepEqual(lowBatterySpeech(w), [], 'homing: no webapp speech (the autonomy node speaks)');
     // Tour already HOME on need_for_charge (battery dock through batteryHomeDrive): silent too.
     const t = await loadWorkflow({ present: new Set([TTS, STT]), autonomy: true, tourOut: { value: tourMsg(TOUR_HOME) } });
@@ -659,27 +658,41 @@ async function testNeedChargeHome() {
 }
 
 
-// Battery Home by the webapp (owner 2026-12-01): the handshake ends and the robot says the tired line BEFORE any node
-// stops and before DockStation; a navigation target and the Home steps also wait for the arm.
+// Owner 2026-12-03 ~17:00: a low-battery Home WITHOUT the autonomy node is silent: no tired line, no SAY_TIRED, no
+// SAY_MOVE_OVER (logged battery.tired_line skipped_no_autonomy). The arm still clears before DockStation. The manual
+// Home button keeps SAY_MOVE_OVER as before.
 async function testBatteryTiredLine() {
     const ws = { send() {} };
-    const w = await loadWorkflow({ present: new Set([TTS, STT]), waitReply: c => /ego_speech/.test(c) ? 'tired_line=spoken\n' : '' });
-    assert.equal(await w.wf.needChargeHome(ws, { pipelineState: 3, startMode: 'full' }, R), 'webapp');
-    await waitFor(() => has(w.log.commands, /target_location.*DOCK_STATION/));
-    const order = w.log.order;
-    const line = order.findIndex(c => typeof c === 'string' && c.includes(`ego_speech std_msgs/String "it-it|NONE|${w.wf.TIRED_LINE}"`));
-    const cancel = order.findIndex(c => typeof c === 'string' && c.includes('handshake_cancel'));
-    const firstKill = order.findIndex(c => typeof c === 'string' && /rosnode kill|STOP_|tour\/command/.test(c));
-    const dock = order.findIndex(c => typeof c === 'string' && /target_location.*DOCK_STATION/.test(c));
-    assert.ok(cancel >= 0 && line >= 0, 'cancel and line sent');
-    assert.ok(cancel <= line && line < dock && (firstKill < 0 || line < firstKill), `order cancel ${cancel} line ${line} kill ${firstKill} dock ${dock}`);
-    const cmd = order[line];
-    assert.ok(cmd.indexOf('handshake_cancel') < cmd.indexOf('handshake_status') && cmd.indexOf('handshake_status') < cmd.indexOf('ego_speech'), 'arm first, then the line');
-    assert.ok(cmd.includes('"it-it|NONE|(EOS)"') && cmd.includes('grep -qx /robot_adriano/text2speech'), 'EOS and the no-TTS skip');
-    assert.ok(cmd.includes('say_tired_spoken'), 'no second tired sentence');
-    assert.ok(!cmd.includes("'"), 'no single quote');
-    assert.ok(w.log.events.some(e => e.event === 'battery.tired_line' && e.detail === 'tired_line=spoken'), 'logged');
-    assert.equal(w.wf.TIRED_LINE, 'Sono stanco, torno alla mia postazione di ricarica.');
+    const st = () => ({ pipelineState: 3, startMode: 'full' });
+    const dockSent = w => has(w.log.commands, /target_location.*DOCK_STATION/);
+    const skipped = w => w.log.events.some(e => e.event === 'battery.tired_line' && e.detail === 'tired_line=skipped_no_autonomy');
+    // 1. AUTONOMY off, 2. autonomy on but no tour status (node not answering).
+    for (const autonomy of [false, true]) {
+        const w = await loadWorkflow({ present: new Set([TTS, STT]), autonomy, tourOut: { value: '' } });
+        assert.equal(await w.wf.needChargeHome(ws, st(), R), 'webapp');
+        await waitFor(() => w.log.calls.includes('docking'));
+        assert.ok(w.log.calls.includes('docking'), `autonomy=${autonomy}: docked`);
+        assert.deepEqual(lowBatterySpeech(w), [], `autonomy=${autonomy}: silent`);
+        assert.ok(skipped(w), `autonomy=${autonomy}: logged`);
+        const order = w.log.order;
+        const cancel = order.findIndex(c => typeof c === 'string' && c.includes('handshake_cancel'));
+        assert.ok(cancel >= 0 && cancel < order.findIndex(c => typeof c === 'string' && /target_location.*DOCK_STATION/.test(c)), 'arm first');
+    }
+    // 3. Tour silent for 120 s: the fallback Home is silent too.
+    let w = await loadWorkflow({ present: new Set([TTS, STT]), autonomy: true,
+        tourOut: { value: tourMsg({ state: 'GO_HOME', reason: 'conversation', go_home: 'tour_go_home_battery' }) } });
+    const s3 = st();
+    assert.equal(await w.wf.needChargeHome(ws, s3, R), 'wait_tour');
+    assert.equal(await w.wf.checkTourHome(ws, s3, R, Date.now() + 121000), true);
+    await waitFor(() => w.log.calls.includes('docking'));
+    assert.ok(dockSent(w) && w.log.calls.includes('docking'), 'fallback docked');
+    assert.deepEqual(lowBatterySpeech(w), [], 'fallback: silent');
+    assert.ok(skipped(w), 'fallback: logged');
+    // 4. Manual Torna in base: SAY_MOVE_OVER as before, nothing logged as skipped.
+    w = await loadWorkflow({ present: new Set([TTS, STT]) });
+    assert.equal(await w.wf.robotHomeClick(ws, st(), R), true);
+    assert.ok(has(w.log.launches, /&& \.SAY_MOVE_OVER$/), 'manual Home: SAY_MOVE_OVER');
+    assert.ok(!skipped(w));
     const go = w.wf.navCommands.go(R, 'Mostra1');
     assert.ok(go.indexOf('handshake_cancel') >= 0 && go.indexOf('handshake_status') < go.indexOf('target_location'), 'target waits for the arm');
     assert.ok(w.wf.navCommands.unstuck(R, 'Mostra1').indexOf('handshake_status') < w.wf.navCommands.unstuck(R, 'Mostra1').indexOf('target_location'));

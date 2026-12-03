@@ -154,8 +154,7 @@ export async function checkTourHome(ws, state, robotName, now = Date.now()) {
             }
             logStartupEvent(newStartupAttemptId(), 'battery.home_fallback',
                 { detail: `no tour HOME in ${TOUR_HOME_TIMEOUT_MS / 1000} s, tour=${st ? st.state : 'none'}` });
-            await sayTiredBeforeHome(robotName);
-            homeAndShow(ws, state, robotName);   // stopAutonomy first, then our DockStation
+            homeAndShow(ws, state, robotName, { lowBattery: true });   // stopAutonomy first, then our DockStation; silent
             return true;
         }
         return false;
@@ -173,30 +172,9 @@ export const HANDSHAKE_CLEAR = r => `{ timeout 5 rostopic pub -1 ${r}/handshake_
     `hs_end=$((SECONDS+6)); while [ $SECONDS -lt $hs_end ]; do hs=$(timeout 2 rostopic echo -n1 ${r}/handshake_status 2>/dev/null); ` +
     `[ -z "$hs" ] && break; echo "$hs" | grep -Eq "lowering|aborted|done" && break; sleep 0.5; done`;
 
-// Battery Home by the webapp (owner 2026-12-01): before any node stops, the handshake ends (HANDSHAKE_CLEAR) and the
-// robot says TIRED_LINE, then the Home steps run once the voice is done (finished_speaking, or is_speaking True then
-// False; 8 s at most after the line is sent). No text2speech node: no line, no wait. The autonomy said its own
-// tired sentence in the last 10 min (say_tired_spoken in its metrics): no second one.
-export const TIRED_LINE = 'Sono stanco, torno alla mia postazione di ricarica.';
-export const tiredLineCommand = robotName => {
-    const r = `/${robotName}`;
-    return `${HANDSHAKE_CLEAR(r)}; ` +
-        `if ! rosnode list 2>/dev/null | grep -qx ${r}/text2speech; then echo tired_line=no_tts; ` +
-        `elif find ~/.ros/log/adriano_autonomy -name "*.jsonl" -mmin -10 2>/dev/null | xargs -r grep -l say_tired_spoken | grep -q .; then echo tired_line=autonomy_said_it; ` +
-        `else D=$(mktemp -d); ` +
-        `{ timeout 14 rostopic echo -n1 ${r}/finished_speaking 2>/dev/null | grep -q True && touch $D/end; } >/dev/null 2>&1 & ` +
-        `{ timeout 14 rostopic echo ${r}/is_speaking 2>/dev/null | grep -m1 -q True && timeout 10 rostopic echo ${r}/is_speaking 2>/dev/null | grep -m1 -q False && touch $D/end; } >/dev/null 2>&1 & ` +
-        `sleep 1; timeout 5 rostopic pub -1 ${r}/ego_speech std_msgs/String "it-it|NONE|${TIRED_LINE}" >/dev/null 2>&1; ` +
-        `{ timeout 5 rostopic pub -1 ${r}/ego_speech std_msgs/String "it-it|NONE|(EOS)" >/dev/null 2>&1 & } ; ` +
-        `sp_end=$((SECONDS+8)); while [ ! -e $D/end ] && [ $SECONDS -lt $sp_end ]; do sleep 0.25; done; ` +
-        `if [ -e $D/end ]; then echo tired_line=spoken; else echo tired_line=timeout; fi; rm -rf $D; fi`;
-};
-
-export async function sayTiredBeforeHome(robotName) {
-    const res = await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ( ${tiredLineCommand(robotName)} )`, null, true);
-    const m = String((res && res.output) || '').match(/tired_line=\S+/);
-    logStartupEvent(newStartupAttemptId(), 'battery.tired_line', { detail: m ? m[0] : 'no_output' });
-}
+// Owner 2026-12-03 ~17:00: the webapp says nothing on a low-battery Home. The autonomy node (homing) says
+// "Sono stanco, torno alla mia postazione di ricarica." and asks a person in front to pass; without it the robot is
+// silent (battery.tired_line skipped_no_autonomy in goHomeProcedures). The old tired line and SAY_TIRED are gone.
 
 // need_for_charge Home. One trigger only (docs/TOUR_STATUS.md): the running autonomy tour goes home on the same
 // condition, 0-2 s apart. Then no DockStation, no "stop" to the tour, no autonomy kill here (a stop in GO_HOME
@@ -205,7 +183,7 @@ export async function sayTiredBeforeHome(robotName) {
 // Owner 2026-12-01 15:40: on the battery go-home the robot does not stop to speak, keeps asking to pass, looks straight
 // ahead (face only while it speaks). The autonomy node does that in its "homing" mode (tour command "go_home"); so
 // with a fresh tour status (the node runs) the webapp sends "go_home", stops the STT node, and keeps the autonomy and
-// head nodes until the dock drive ends (goHomeProcedures battery). No fresh status: the old path (tired line first).
+// head nodes until the dock drive ends (goHomeProcedures battery). No fresh status: the old path, silent.
 export const homingCommand = robotName => `${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} ); ` +
     `timeout 5 rostopic pub -1 /${robotName}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: go_home" >/dev/null 2>&1; ` +
     `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT} >/dev/null 2>&1; true`;
@@ -232,7 +210,6 @@ export async function needChargeHome(ws, state, robotName) {
         return 'wait_tour';
     } else {
         logStartupEvent(newStartupAttemptId(), 'battery.home_webapp', { detail: `tour=${st ? st.state : 'none'} homing=${!!fresh}` });
-        if (!fresh) await sayTiredBeforeHome(robotName);   // homing: the autonomy node says it while the base drives
         homeAndShow(ws, state, robotName, { battery: !!fresh, lowBattery: true });
         return 'webapp';
     }
@@ -1153,9 +1130,10 @@ export async function stopRobotMovement(ws, robotName){
 }
 
 // home: { attemptId, stale } from robotHomeClick (emergency guard, P0-4). Returns false when an emergency came.
-export async function goHomeProcedures(ws, robotName, sendDock = true, battery = false, { attemptId, stale = () => false, state, home } = {}) {
+// lowBattery without the autonomy node: no SAY_MOVE_OVER (owner 2026-12-03 ~17:00). The manual Home keeps it.
+export async function goHomeProcedures(ws, robotName, sendDock = true, battery = false, { attemptId, stale = () => false, state, home, lowBattery = false } = {}) {
 
-    // No drive with the arm out (HANDSHAKE_CLEAR). After sayTiredBeforeHome the status is final: no wait.
+    // No drive with the arm out (HANDSHAKE_CLEAR).
     await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} )`, { attemptId, stage: 'home_handshake' }, true);
     if (stale()) return false;
     if (battery && AUTONOMY.ENABLED) return batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale, state, home });
@@ -1181,8 +1159,11 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
     await new Promise(r => setTimeout(r, 4000));
     await stopAutonomy(robotName);   // now the node, the detector and their roslaunch parents (pose restored 0.4 s after DockStation)
 
-    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.SAY_MOVE_OVER}`);
-    await new Promise(r => setTimeout(r, 1000));
+    if (lowBattery) logStartupEvent(attemptId || newStartupAttemptId(), 'battery.tired_line', { detail: 'tired_line=skipped_no_autonomy' });
+    else {
+        sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.SAY_MOVE_OVER}`);
+        await new Promise(r => setTimeout(r, 1000));
+    }
 
     // Alignment to charging station within fwdDistance distance (in meters)
     if (homeCancelled(state, home)) return false;
@@ -1272,7 +1253,7 @@ async function homeDriveEnded(ws, robotName, { attemptId, stale = () => false, s
 // 20 s, until the operator proceeds: taps the popup button (here or on another screen), or presses the emergency
 // button (power_alert, or emergencyButtonPressed). state.homeFailed is kept by the server, so a reload resumes it
 // (main.js) only while that is still the state (WORK_MODE / PAUSED, no emergency); anything else clears it.
-// Speech: the same path the webapp already uses for its own lines (tiredLineCommand): ego_speech to the
+// Speech: ego_speech to the
 // text2speech node, then "(EOS)". The Home steps stop STT, not TTS; if text2speech is gone anyway, it is launched
 // once (LAUNCH_COMMANDS.TTS) and waited for. No prepared audio file exists on the robot, so aplay is not an option.
 export const HOME_FAILED_LINE = 'Non riesco a tornare in base. Premi il pulsante di emergenza, spegnimi e portami a mano nella mia base.';
@@ -1552,7 +1533,7 @@ export async function robotHomeClick(ws, state, robotName, { sendDock = true, ba
     homeRunning++;
     try {
     // Send Home
-    const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery, { attemptId, stale, state, home });
+    const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery, { attemptId, stale, state, home, lowBattery });
     if (fwdDistance === false || abortedByEmergency(stale, attemptId, ws, state)) return false;
 
     // Dock to charging station
