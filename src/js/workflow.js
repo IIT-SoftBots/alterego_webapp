@@ -86,10 +86,17 @@ let tourHomeDone = false;       // this start's tour return already docked (both
 let tourCheckAt = 0, tourCheckBusy = false;
 
 export const tourStatusCommand = robotName =>
-    `${ROS_COMMANDS.SETUP} && timeout 3 rostopic echo -n1 /${robotName}${AUTONOMY.TOUR_STATUS} 2>/dev/null | grep "^data:"`;
+    `${ROS_COMMANDS.SETUP} && timeout 3 rostopic echo -n1 /${robotName}${AUTONOMY.TOUR_STATUS} 2>/dev/null | sed -n "/^data:/,/^---/p"`;
 
+// 2026-12-03: rostopic echo prints a string longer than 80 characters on several lines (YAML: a backslash ends a
+// line, "\ " is a space that starts one). Every tour status is that long, so the first line alone never parsed and
+// the tour start ended with "no tour status" (journal 2026-12-01 to 2026-12-03, 5 of 5). Other stdout lines may come first.
 export function parseTourStatus(out) {
-    try { return JSON.parse(JSON.parse(String(out || '').trim().replace(/^data:\s*/, ''))); } catch (error) { return null; }
+    const text = String(out || '');
+    const at = text.lastIndexOf('data:');
+    if (at < 0) return null;
+    const yaml = text.slice(at + 5).split('\n---')[0].trim().replace(/\\\n\s*/g, '').replace(/\\ /g, ' ');
+    try { return JSON.parse(JSON.parse(yaml)); } catch (error) { return null; }
 }
 
 export function isTourGoHome(st) {
@@ -384,9 +391,9 @@ async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => tru
         const subscriber = round ? '' : `for i in $(seq 20); do ${hasSubscriber(topic)} && break; sleep 1; done; `;
         const res = await sendLocalCommand(`${AUTONOMY_SETUP()} && ${subscriber}` +
             `timeout 5 rostopic pub -1 ${topic} std_msgs/String "data: start" >/dev/null 2>&1; sleep 1; ` +
-            `timeout 3 rostopic echo -n1 ${r}${AUTONOMY.TOUR_STATUS} 2>/dev/null | grep "^data:"; true`,
+            `timeout 3 rostopic echo -n1 ${r}${AUTONOMY.TOUR_STATUS} 2>/dev/null | sed -n "/^data:/,/^---/p"; true`,
             { attemptId, stage: 'autonomy_tour_start' }, true);
-        st = parseTourStatus(String((res && res.output) || '').split('\n').filter(l => l.startsWith('data:')).pop());   // stdout may carry other lines
+        st = parseTourStatus(res && res.output);
         if (st && TOUR_STARTED.includes(st.state)) break;
         if (st && (st.go_home || st.reason === 'start_refused_going_home')) {   // battery go-home: never "start" again
             logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_tour_start', outcome: 'cancelled', detail: 'battery go-home' });
@@ -898,14 +905,21 @@ export async function standUpProcedures(ws, robotName, attemptId, { navigation =
     });
     if (!navigationReady.ready) return false;
 
-    // Send to Target Location
-    logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'dispatched' });
-    // The goal used to be lost: "rostopic pub -1" stays connected ~3 s, and nav2points subscribes later than that.
-    // Wait (up to 120 s, on the base) until nav2points listens and move_base runs, then publish.
-    const targetAccepted = await sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && for i in $(seq 120); do rostopic info /${robotName}/target_location 2>/dev/null | sed -n '/Subscribers:/,$p' | grep -q '/' && timeout 3 rostopic echo -n1 /${robotName}/move_base/status >/dev/null 2>&1 && break; sleep 1; done; rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.TARGET_LOC}'"`,
-        { attemptId, stage: 'target_location' });
-    if (!targetAccepted) return false;
-    await new Promise(r => setTimeout(r, 4000));
+    // Send to Target Location. Owner 2026-12-03: with the tour autostart, the drive to Mostra1 is the first station of
+    // the tour, not a separate drive before it (the tour refused its start for the whole of that drive). Same
+    // conditions as tourAutostartSkip; without the autostart the robot drives to the target as before.
+    const tourDrives = AUTONOMY.ENABLED && getSetting('tourAutostart') !== false && !batteryMonitor.getNeedCharge();
+    if (tourDrives) {
+        logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'skipped', detail: 'tour_autostart' });
+    } else {
+        logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'dispatched' });
+        // The goal used to be lost: "rostopic pub -1" stays connected ~3 s, and nav2points subscribes later than that.
+        // Wait (up to 120 s, on the base) until nav2points listens and move_base runs, then publish.
+        const targetAccepted = await sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && for i in $(seq 120); do rostopic info /${robotName}/target_location 2>/dev/null | sed -n '/Subscribers:/,$p' | grep -q '/' && timeout 3 rostopic echo -n1 /${robotName}/move_base/status >/dev/null 2>&1 && break; sleep 1; done; rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.TARGET_LOC}'"`,
+            { attemptId, stage: 'target_location' });
+        if (!targetAccepted) return false;
+        await new Promise(r => setTimeout(r, 4000));
+    }
 
     // Autonomy last, full mode only: it waits on the vision for scan, head yaw, speech2text and move_base before it starts.
     lastTourStatus = null; tourHomeDeadline = null; tourHomeDone = false;
