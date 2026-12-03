@@ -962,6 +962,17 @@ async function testTourFailureFallsBackToStartupDrive() {
     assert.deepEqual(w.log.popups, ['Il tour non è partito'], 'operator told');
     assert.equal(drive(w.log), 1, 'the old startup drive, once');
     assert.ok(w.log.order.indexOf('tour.fallback') > w.log.order.lastIndexOf('tour.autostart'), 'after the failure');
+    // Review defect 8: the fallback drive stops the tour and move_base first, then waits 2 s.
+    const fb = w.log.commands.find(c => /target_location std_msgs\/String/.test(c));
+    assert.ok(/data: stop".*move_base\/cancel.*sleep 2;.*target_location std_msgs\/String "data: '.TARGET_LOC'"/.test(fb), 'tour stopped first: ' + fb.slice(0, 200));
+    // A newer tour start (Navigazione, Home, Pausa: tourStartEpoch changes) during the popup: no drive.
+    w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), autonomy: true,
+        api: { showSyncedPopup: async (_ws, p) => { w.log.popups.push(p.title); if (p.title === 'Il tour non è partito') await w.wf.navigateTo({ send() {} }, state, R, 'DockStation'); return true; } } });
+    state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, state, R, 'a2'), true);
+    await waitFor(() => w.log.popups.includes('Il tour non è partito'));
+    await new Promise(r => setTimeout(r, 30));
+    assert.ok(!w.log.commands.some(c => /target_location std_msgs\/String "data: '.TARGET_LOC'"/.test(c)), 'tour epoch changed: no fallback drive');
     // Emergency before the failure is known: no drive.
     w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), autonomy: true });
     state = { pipelineState: 0 };

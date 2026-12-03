@@ -950,14 +950,16 @@ async function staticProcedures(ws, robotName, attemptId) {
 
 // The startup drive to Mostra1. The goal used to be lost: "rostopic pub -1" stays connected ~3 s, and nav2points
 // subscribes later than that. Wait (up to 120 s, on the base) until nav2points listens and move_base runs, then publish.
-const startupDriveCommand = robotName => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && for i in $(seq 120); do rostopic info /${robotName}/target_location 2>/dev/null | sed -n '/Subscribers:/,$p' | grep -q '/' && timeout 3 rostopic echo -n1 /${robotName}/move_base/status >/dev/null 2>&1 && break; sleep 1; done; rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.TARGET_LOC}'"`;
+const startupDriveCommand = (robotName, stopFirst = false) => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${stopFirst ? `${NAV_STOP(`/${robotName}`)}; sleep 2; ` : ''}for i in $(seq 120); do rostopic info /${robotName}/target_location 2>/dev/null | sed -n '/Subscribers:/,$p' | grep -q '/' && timeout 3 rostopic echo -n1 /${robotName}/move_base/status >/dev/null 2>&1 && break; sleep 1; done; rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.TARGET_LOC}'"`;
 let startupDriveSkipped = false;   // this Start left the drive to Mostra1 to the tour (7b83e8a)
 
 // P0-6 (audit 2026-12-03): since 7b83e8a a Start with the tour autostart sends no drive to Mostra1. When the tour then
 // fails to start, the robot stayed 0.5 m from the dock with no message. Now: a popup, then the old startup drive.
 // Only after a real failure (false), not after a cancel (null: Pausa, Home, Stop, switch off) or an emergency.
 async function startupDriveFallback(ws, state, robotName, attemptId, stale) {
-    const blocked = () => stale() || state.pipelineState != STATE.WORK_MODE || homeRunning || batteryMonitor.getNeedCharge();
+    // Review defect 8: a newer tour start, Pausa, Home or Navigazione (tourStartEpoch changed) also cancels it.
+    const epoch = tourStartEpoch;
+    const blocked = () => stale() || epoch !== tourStartEpoch || state.pipelineState != STATE.WORK_MODE || homeRunning || batteryMonitor.getNeedCharge();
     if (!startupDriveSkipped || blocked()) return false;
     startupDriveSkipped = false;
     logStartupEvent(attemptId, 'tour.fallback', { stage: 'target_location', outcome: 'dispatched' });
@@ -967,7 +969,8 @@ async function startupDriveFallback(ws, state, robotName, attemptId, stale) {
         icon: 'warning', timer: 8000, timerProgressBar: true, showConfirmButton: false, allowOutsideClick: false, allowEscapeKey: false
     });
     if (blocked()) return false;   // Pausa, Home, low battery or emergency during the popup
-    return sendCommand(startupDriveCommand(robotName), { attemptId, stage: 'target_location' });
+    // Review defect 8: stop the tour (it may still start late) and cancel move_base first, as navCommands.go does.
+    return sendCommand(startupDriveCommand(robotName, true), { attemptId, stage: 'target_location' });
 }
 
 export async function standUpProcedures(ws, robotName, attemptId, { navigation = true } = {}) {
