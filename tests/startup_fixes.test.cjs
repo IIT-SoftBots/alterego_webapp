@@ -1048,6 +1048,53 @@ async function testDockingMoveEmergency() {
     assert.ok(popups.includes('Fatto'));
 }
 
+// P0-3 (audit 2026-12-03): the wait for goal_reached had no end and no emergency exit; the spinner covered every
+// button. Now: 10 min deadline (clock faked here), goal cancelled, spinner down, popup, Torna in base usable again.
+async function testHomeDriveDeadline() {
+    let t = 0;
+    class FakeDate extends Date { static now() { return t; } }
+    const states = [];
+    const ws = { send: m => { const d = JSON.parse(m).data; if (d && 'pipelineState' in d) states.push(d.pipelineState); } };
+    let reached = () => false, polls = 0;
+    // Each poll takes 2 s of the fake clock; the old endless loop is let out after 1000 polls so it fails, not hangs.
+    const api = { targetReachedCheck: async () => { t += 2000; return ++polls > 1000 || reached(); } };
+    for (const autonomy of [false, true]) {
+        t = 0; polls = 0; states.length = 0;
+        const tourOut = { value: tourMsg({ state: 'IDLE', go_home: null }) };
+        const w = await loadWorkflow({ present: new Set([TTS, STT]), autonomy, tourOut, api, globals: { Date: FakeDate } });
+        const state = { pipelineState: 3, startMode: 'full' };
+        const home = autonomy ? w.wf.needChargeHome(ws, state, R) : w.wf.robotHomeClick(ws, state, R);
+        await home;
+        await waitFor(() => w.log.popups.length > 0);
+        const label = autonomy ? 'battery homing' : 'Home button';
+        assert.deepEqual(w.log.popups, ['Torna in base'], `${label}: operator told`);
+        assert.ok(!w.log.calls.includes('docking') && !states.includes(5), `${label}: no docking, no DOCKED`);
+        assert.ok(polls <= 301 + 1, `${label}: gave up after 10 min (${polls} polls of 2 s)`);
+        assert.ok(has(w.log.commands, /move_base\/cancel/), `${label}: goal cancelled`);
+        assert.ok(w.log.events.some(e => e.event === 'home.drive' && e.outcome === 'timeout'));
+        await waitFor(() => w.log.order.filter(o => /^loading:/.test(o)).pop() === 'loading:false');
+        assert.equal(w.log.order.filter(o => /^loading:/.test(o)).pop(), 'loading:false', `${label}: spinner down`);
+        assert.equal(state.pipelineState, 3, `${label}: state unchanged, Torna in base offered again`);
+        // Torna in base again: a new DockStation, and this time the robot arrives.
+        reached = () => true;
+        const docks = w.log.commands.filter(c => /target_location.*DOCK_STATION/.test(c)).length;
+        assert.equal(await w.wf.robotHomeClick(ws, state, R), true, `${label}: second press docks`);
+        assert.equal(w.log.commands.filter(c => /target_location.*DOCK_STATION/.test(c)).length, docks + 1);
+        assert.equal(state.pipelineState, 5);
+        reached = () => false;
+    }
+    // Emergency during the drive: the wait ends at once, no timeout popup, no docking.
+    t = 0; polls = 0;
+    let w;
+    const state = { pipelineState: 3, startMode: 'full' };
+    w = await loadWorkflow({ present: new Set(), globals: { Date: FakeDate },
+        api: { targetReachedCheck: async () => { t += 2000; if (++polls === 3) await w.wf.emergencyButtonPressed(ws, state, R); return polls > 1000; } } });
+    assert.equal(await w.wf.robotHomeClick(ws, state, R), false);
+    assert.ok(polls <= 4, `emergency ends the wait (${polls} polls)`);
+    assert.ok(!w.log.popups.includes('Torna in base') && !w.log.calls.includes('docking'));
+    assert.equal(state.pipelineState, 6);
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1058,7 +1105,7 @@ const TESTS = [
     testNeedChargeHome, testTourBatteryHomeFirstRead, testNeedChargeHoming, testBatteryTiredLine,
     testRelocalize, testTourAutostart, testTourWaitsForStartupDrive, testEmergencyStopsProcedures,
     testRestartSpeechOnlyInWorkMode, testTourFailureFallsBackToStartupDrive,
-    testEmergencyDuringHomeAndDocking, testDockingMoveEmergency
+    testEmergencyDuringHomeAndDocking, testDockingMoveEmergency, testHomeDriveDeadline
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

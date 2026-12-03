@@ -1033,7 +1033,7 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
     // No drive with the arm out (HANDSHAKE_CLEAR). After sayTiredBeforeHome the status is final: no wait.
     await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} )`, { attemptId, stage: 'home_handshake' }, true);
     if (stale()) return false;
-    if (battery && AUTONOMY.ENABLED) return batteryHomeDrive(robotName, sendDock, { attemptId, stale });
+    if (battery && AUTONOMY.ENABLED) return batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale });
 
     // Send Home
     await stopAutonomy(robotName, true);   // tour stop + engagement off; the node stays for the pose restore
@@ -1060,13 +1060,7 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
     await new Promise(r => setTimeout(r, 1000));
 
     // Alignment to charging station within fwdDistance distance (in meters)
-    var targetReached = false;
-    do {
-        targetReached = await targetReachedCheck(robotName);
-        await new Promise(r => setTimeout(r, 2000));
-    }
-    while (!targetReached);
-    if (stale()) return false;
+    if (!(await homeDriveEnded(ws, robotName, attemptId, stale))) return false;
 /*
     var approachActive = true;
     do {
@@ -1080,18 +1074,44 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
     return fwdDistance;
 }
 
+// P0-3 (audit 2026-12-03): the wait for goal_reached had no end: a drive that never arrived kept the spinner over
+// every button, and an emergency did not end it. Now: 10 min at most, and an emergency ends the wait at once.
+// On the deadline the goal is cancelled (otherwise nav2points keeps the old drive and ignores a new DockStation),
+// the spinner goes down, the operator is told, and "Torna in base" can be pressed again (state unchanged).
+// true = DockStation reached; false = emergency or deadline (logged as home.drive).
+const HOME_DRIVE_MS = 600000;
+async function homeDriveEnded(ws, robotName, attemptId, stale) {
+    const start = Date.now();
+    for (;;) {
+        if (stale()) {
+            logStartupEvent(attemptId, 'home.drive', { outcome: 'emergency' });
+            return false;
+        }
+        if (await targetReachedCheck(robotName)) {
+            logStartupEvent(attemptId, 'home.drive', { outcome: 'reached', detail: `${Math.round((Date.now() - start) / 1000)} s` });
+            return !stale();
+        }
+        if (Date.now() - start >= HOME_DRIVE_MS) break;
+        await new Promise(r => setTimeout(r, 2000));
+    }
+    logStartupEvent(attemptId, 'home.drive', { outcome: 'timeout', detail: `${HOME_DRIVE_MS / 1000} s` });
+    sendCommand(navCommands.stop(robotName), { attemptId, stage: 'home_cancel' });
+    showLoading(false);
+    showSyncedPopup(ws, { title: 'Torna in base', text: 'Non sono riuscito a tornare in base. Riprova o chiama il tecnico.', icon: 'error' });
+    return false;
+}
+
 // Battery go-home with the autonomy node in "homing" (needChargeHome): the base leaves at once. The autonomy node
 // (asks to pass, head straight / face while speaking) and the head stack stay until the dock drive ends; STT is off
 // (homingCommand, repeated here for the tour-HOME path). Then the same stops as the Home button, before the docking.
 // The manual Home button keeps the old order (owner's rules name the battery go-home only).
-async function batteryHomeDrive(robotName, sendDock, { attemptId, stale = () => false } = {}) {
+async function batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale = () => false } = {}) {
     const local = `${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && `;
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT}`);
     if (sendDock) sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`,
         { attemptId, stage: 'home_dock_station' });
     logStartupEvent(attemptId || newStartupAttemptId(), 'battery.homing_drive', { detail: `send_dock=${sendDock}` });
-    while (!(await targetReachedCheck(robotName))) await new Promise(r => setTimeout(r, 2000));
-    if (stale()) return false;
+    if (!(await homeDriveEnded(ws, robotName, attemptId, stale))) return false;
     await stopAutonomy(robotName);   // "stop" ends homing, then the node and the detector
     const headStopped = stopHead(robotName);
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION} /${robotName}${LAUNCH_COMMANDS.STOP_FACE_TRACKING}`);
