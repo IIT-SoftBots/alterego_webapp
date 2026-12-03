@@ -146,7 +146,7 @@ export async function loadComponent(elementId, componentPath) {
     }
 }
 
-export function updateBatteryGraphics(powerAlert, isCharging, isDocked, batteryLevel){
+export function updateBatteryGraphics(powerAlert, isCharging, isDocked, batteryLevel, staleAgeS = null){
     const batteryIcon = document.getElementById('batteryIcon');
     const batteryStatus = document.getElementById('batteryStatus');
     const dockingStation = document.getElementById('dockingStation');
@@ -187,6 +187,11 @@ export function updateBatteryGraphics(powerAlert, isCharging, isDocked, batteryL
     if (isCharging){
         batteryIcon.innerHTML += " <i class=\"fa fa-bolt blink\"></i>";
     }    
+
+    // Review defect 7: the battery file is older than 30 s: say how old the reading is.
+    if (staleAgeS != null) {
+        batteryIcon.innerHTML += ` <span style="color:rgb(250, 155, 30)">(lettura di ${Math.round(staleAgeS)} s fa)</span>`;
+    }
 
     dockingStation.style.display = (isDocked == true)?'block':'none';
     setRobotState(undefined, isDocked == true);

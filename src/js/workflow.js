@@ -257,8 +257,11 @@ async function startPowerMonitor(ws, state, robotName){
                 // The shared page state: it also follows the server's own resets (robot-health.js), which the
                 // batteryMonitor copy of the state did not see.
                 const fsmState = state.pipelineState;
+                // Review defect 7: a battery file older than 30 s -> the level rules wait (the pending level check
+                // stays armed); the change-based emergency check below still runs.
+                const powerStale = batteryMonitor.getStale();
 
-                if (emergencyLevelPending) {
+                if (emergencyLevelPending && !powerStale) {
                     emergencyLevelPending = false;
                     if (batteryMonitor.getPowerAlert() && (fsmState == STATE.WORK_MODE || fsmState == STATE.PAUSED)) {
                         logStartupEvent(newStartupAttemptId(), 'emergency.level', { pipelineState: fsmState, detail: batteryDetail() });
@@ -272,7 +275,7 @@ async function startPowerMonitor(ws, state, robotName){
                         pipelineState: fsmState, detail: `need=${batteryMonitor.getNeedCharge()} ${batteryDetail()}`
                     });
                 }
-                if (fsmState == STATE.WORK_MODE && batteryMonitor.getNeedCharge() && !needChargeHandled && !homeRunning && !homeFailedRun) {
+                if (fsmState == STATE.WORK_MODE && !powerStale && batteryMonitor.getNeedCharge() && !needChargeHandled && !homeRunning && !homeFailedRun) {
                     needChargeHandled = true;
                     // Driving home needs navigation: not in the 'static' and 'balance' start modes.
                     const canDriveHome = state.startMode !== 'static' && state.startMode !== 'balance';

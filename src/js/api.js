@@ -376,7 +376,8 @@ export function applyPowerStatus(power, robotName) {
     }
     batteryMonitor.resetErrorCounter();
     batteryMonitor.updateState(power.powerAlert, power.isCharging, power.isDocked, power.needForCharge, power.level);
-    updateBatteryGraphics(power.powerAlert, power.isCharging, power.isDocked, power.level);
+    batteryMonitor.setFileAge(power.fileAgeS, power.stale);
+    updateBatteryGraphics(power.powerAlert, power.isCharging, power.isDocked, power.level, power.stale ? power.fileAgeS : null);
     if (!batteryMonitor.timerIsSet()) batteryMonitor.updateInterval('server');
     if (batteryMonitor.checkLastBatteryLevel() && power.level != 0 && power.level != 100) {
         // Reset battery monitor script if it is stuck (as before; the page sends it, the server only reads)

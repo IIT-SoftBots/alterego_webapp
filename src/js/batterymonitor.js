@@ -110,6 +110,17 @@ export class BatteryMonitor {
         this.isSetOldNeedChargeTrigger = false;
     }
 
+    // Review defect 7: the age of BatteryStatus.txt (power-monitor.js). stale = older than 30 s: the level rules
+    // (emergency level, low-battery home) wait for a fresh reading; the age is shown on screen.
+    setFileAge(ageS, stale){
+        this.fileAgeS = ageS;
+        this.stale = !!stale;
+    }
+
+    getStale(){
+        return !!this.stale;
+    }
+
     updateState(pA, iC, iD, nC, bL){
         this.lastUpdateMs = Date.now();
 

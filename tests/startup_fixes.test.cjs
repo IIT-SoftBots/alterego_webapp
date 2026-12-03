@@ -55,6 +55,7 @@ async function loadWorkflow({ present, masterUp = true, onLaunch = () => {}, bat
             checkNeedChargeTrigger: () => false, getNeedCharge: () => false, getPowerAlert: () => true,
             setShouldAutoRestart(v) { log.autoRestart = v; },
             getBatteryLevel: () => 50, getReadingAgeMs: () => null, getIsCharging: () => false, getIsDocked: () => false,
+            getStale: () => false,
             ...battery
         } },
         './constants.js': {
@@ -1271,7 +1272,7 @@ async function testPowerMonitorLevels() {
         const intervals = [], cleared = [];
         return { intervals, cleared, opts: { present: new Set([TTS, STT, '/rosout', ...NAV]), ...extra,
             battery: { timerIsSet: () => b.timer, getState: () => 0, checkNeedChargeTrigger: () => false, checkPowerAlertTrigger: () => false,
-                getNeedCharge: () => b.need, getPowerAlert: () => b.alert },
+                getNeedCharge: () => b.need, getPowerAlert: () => b.alert, getStale: () => !!b.stale },
             globals: { setInterval: fn => { intervals.push(fn); return intervals.length; }, clearInterval: id => cleared.push(id) } } };
     };
     const docks = w => w.log.commands.filter(c => /target_location.*DOCK_STATION/.test(c)).length;
@@ -1335,6 +1336,28 @@ async function testPowerMonitorLevels() {
     b.timer = true;
     await tick(m);
     assert.equal(state.pipelineState, 6, 'emergency pressed during the outage: acted on when readings resume');
+    // 3c. Review defect 7: battery file older than 30 s -> the level rules wait for a fresh reading.
+    b = { timer: true, need: true, alert: true, stale: true };
+    m = mk(b);
+    w = await loadWorkflow(m.opts);
+    state = { pipelineState: 3, startMode: 'full' };
+    w.wf.ensurePowerMonitor(ws, state, R);
+    await tick(m); await tick(m);
+    assert.equal(state.pipelineState, 3, 'stale reading: no emergency from the level');
+    assert.equal(docks(w), 0, 'stale reading: no low-battery home from the level');
+    b.alert = false; b.stale = false;
+    await tick(m);
+    assert.equal(docks(w), 1, 'fresh reading: low-battery home');
+    b = { timer: true, need: false, alert: true, stale: true };
+    m = mk(b);
+    w = await loadWorkflow(m.opts);
+    state = { pipelineState: 3, startMode: 'full' };
+    w.wf.ensurePowerMonitor(ws, state, R);
+    await tick(m);
+    b.stale = false;
+    await tick(m);
+    assert.equal(state.pipelineState, 6, 'fresh reading: the pending emergency level check runs');
+
     // 4. Home already running (operator's button) when need_for_charge comes: no second home.
     b = { timer: true, need: false, alert: false };
     let release;
@@ -1372,6 +1395,19 @@ async function testApplyPowerStatus() {
     assert.equal(bm.timerIsSet(), false, '3 failed readings: no decisions on old values');
     api.applyPowerStatus(p, R);
     assert.equal(bm.timerIsSet(), true, 'the next good reading resumes');
+    // Review defect 7: a stale file (older than 30 s): kept for the monitor and shown with its age.
+    const shown = [];
+    const api2 = await loadModule('api.js', {
+        './batterymonitor.js': { batteryMonitor: bm },
+        './constants.js': { NUC_BASE_IP: '', ROS_CATKIN_WS: '', ROS_HOSTNAME: '', ROS_IP: '', ROS_MASTER_URI: '', ROS_SRC_FOLDER: '', ROS_COMMANDS: {}, LAUNCH_COMMANDS: { BATTERY_MONITOR: {} } },
+        './utils.js': { updateBatteryGraphics: (...a) => shown.push(a[4]) },
+        './startupLog.js': { logStartupEvent() {} }
+    }, { fetch: async () => ({ ok: true }), clearInterval() {} });
+    api2.applyPowerStatus({ ...p, readAt: 1, fileAgeS: 45, stale: true }, R);
+    assert.equal(bm.getStale(), true, 'stale kept for the monitor');
+    api2.applyPowerStatus({ ...p, readAt: 2, fileAgeS: 2, stale: false }, R);
+    assert.equal(bm.getStale(), false);
+    assert.deepEqual(shown, [45, null], 'the age is shown only while stale');
     for (let i = 0; i < 51; i++) api.applyPowerStatus(p, R);
     assert.ok(sent.some(c => /restart_battery/.test(c)), 'stuck level: the page restarts the battery script as before');
 }
