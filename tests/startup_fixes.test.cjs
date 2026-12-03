@@ -1812,6 +1812,23 @@ async function testTourHomeRetriedAfterBusy() {
     }
 }
 
+// Review round 4 (item 6): after the operator's tap on the kiosk, an echoed full state with homeFailed:true must not
+// start the repetition (and a TTS launch) again; the TTS launch also waits for going().
+async function testHomeFailedEchoIgnored() {
+    const ws = { send() {} };
+    let w;
+    w = await loadWorkflow({ present: new Set([STT]), battery: { getPowerAlert: () => false }, api: { showSyncedPopup: async () => true } });
+    const state = { pipelineState: 3, homeFailed: true };
+    await w.wf.resumeHomeFailed(ws, state, R, true);   // popup tapped at once
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(state.homeFailed, false);
+    const n = w.log.launches.length;
+    state.homeFailed = true;                             // the echo (main.js Object.assign), then main.js calls:
+    assert.equal(w.wf.resumeHomeFailed(ws, state, R, false), false, 'echo within 2 s: ignored');
+    await new Promise(r => setTimeout(r, 50));
+    assert.ok(!w.log.launches.slice(n).some(c => /launch_tts|ego_speech/.test(c)), 'no TTS launch, no line after the tap');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1830,7 +1847,7 @@ const TESTS = [
     testLowBatteryHomeRetriedAfterBusy, testMaintenanceMode,
     testAutoPowerOffNeedsFreshReading, testHomeCancelledNoRetry,
     testHomingRetryKeepsHoming, testNoAutoHomeAfterAcknowledgedFailure,
-    testTourHomeRetriedAfterBusy
+    testTourHomeRetriedAfterBusy, testHomeFailedEchoIgnored
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

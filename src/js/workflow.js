@@ -1259,10 +1259,15 @@ function setHomeFailedAck(ws, state, value) {
     ws.send(JSON.stringify({ type: 'stateUpdate', data: { homeFailedAck: value } }));
 }
 
+// Review round 4 (item 6): a full-state echo sent before the server saw our homeFailed:false still says true; for 2 s
+// after a local end it does not start the repetition again.
+let homeFailedEndedAt = -Infinity;
+const HOME_FAILED_ECHO_MS = 2000;
 export function endHomeFailed(ws, state, why) {
     if (!homeFailedRun && !state.homeFailed) return false;
     const was = homeFailedRun;
     homeFailedRun = 0;
+    homeFailedEndedAt = Date.now();
     setHomeFailed(ws, state, false);
     if (why === 'operator') setHomeFailedAck(ws, state, true);
     logStartupEvent(newStartupAttemptId(), 'home.failed_end', { detail: why });
@@ -1292,6 +1297,7 @@ export async function homeFailedProcedure(ws, state, robotName) {
 // whole procedure (popup + speech), on another screen's failure the speech only (its popup is already synced here).
 export function resumeHomeFailed(ws, state, robotName, onLoad) {
     if (!state.homeFailed || homeFailedRun || !isKioskPage()) return false;
+    if (Date.now() - homeFailedEndedAt < HOME_FAILED_ECHO_MS) return false;   // an echo of the state before our end
     if ((state.pipelineState != STATE.WORK_MODE && state.pipelineState != STATE.PAUSED) || batteryMonitor.getPowerAlert()) {
         endHomeFailed(ws, state, `resume_state_${state.pipelineState}`);
         return false;
@@ -1313,7 +1319,7 @@ async function homeFailedSpeech(ws, state, robotName, run, attemptId) {
     };
     let ttsLaunched = false;
     while (going()) {
-        if (!(await waitForNodes([`${r}/text2speech`], 1)).ready && !ttsLaunched) {
+        if (!(await waitForNodes([`${r}/text2speech`], 1)).ready && !ttsLaunched && going()) {
             ttsLaunched = true;
             logStartupEvent(attemptId, 'home.failed_say', { outcome: 'tts_launch' });
             sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.TTS}`, { attemptId, stage: 'home_failed_tts' });
