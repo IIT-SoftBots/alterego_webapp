@@ -483,13 +483,14 @@ export const navCommands = {
         `timeout 10 rosservice call /${robotName}/move_base/clear_costmaps; sleep 2; ` +
         `timeout 10 rostopic pub -1 /${robotName}/target_location std_msgs/String "data: ${target}"`,
     // Four readings in parallel (each 3 s max, /grep-command allows 5 s), one prefixed line each:
-    // MB = last move_base goal (id, status code, text), GR = nav2points goal_reached, TOUR = tour/status (latched),
+    // MB = last move_base goal (id, status code, text), GR = nav2points goal_reached, TOUR = tour/status (latched;
+    // several TOUR lines: rostopic echo wraps the long JSON string, parseTourStatus joins them),
     // AMCL = amcl_pose covariance (AMCL publishes only after it updates, so nothing while the robot stands still).
     status: robotName => `${ROS_COMMANDS.SETUP} && R=/${robotName}; ` +
         `{ timeout 3 rostopic echo -n1 $R/amcl_pose/pose/covariance 2>/dev/null | head -1 | sed "s/^/AMCL /"; } & ` +
         `{ timeout 3 rostopic echo -n1 $R/move_base/status 2>/dev/null | grep -E "^      id:|^    status: [0-9]|^    text:" | tail -3 | sed "s/^ */MB /"; } & ` +
         `{ timeout 3 rostopic echo -n1 $R/goal_reached 2>/dev/null | grep "^data:" | sed "s/^/GR /"; } & ` +
-        `{ timeout 3 rostopic echo -n1 $R${AUTONOMY.TOUR_STATUS} 2>/dev/null | grep "^data:" | sed "s/^/TOUR /"; } & wait`
+        `{ timeout 3 rostopic echo -n1 $R${AUTONOMY.TOUR_STATUS} 2>/dev/null | sed -n "/^data:/,/^---/p" | grep -v "^---" | sed "s/^/TOUR /"; } & wait`
 };
 
 function setNav(ws, state, data) {

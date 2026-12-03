@@ -725,6 +725,10 @@ async function testTourAutostart() {
     assert.deepEqual(w.wf.parseTourStatus(wrapped), { state: 'PAUSED', station: 'Mostra1', reason: 'conversation',
         goal_id: null, go_home: null, busy: 'conversation', dwell_left: null });
     assert.equal(w.wf.parseTourStatus(''), null);
+    // Navigazione panel (settingsPanel.js): the same three lines, each prefixed "TOUR " by navCommands.status.
+    const panel = wrapped.split('\n').filter(l => l && l !== 'x' && l !== '---').map(l => `TOUR ${l}`);
+    assert.equal(w.wf.parseTourStatus(panel.map(l => l.slice(5)).join('\n')).busy, 'conversation');
+    assert.match(w.wf.navCommands.status(R), /tour\/status 2>\/dev\/null \| sed -n "\/\^data:\/,\/\^---\/p"/, 'panel reads every line');
     w = await loadWorkflow({ present: up(), autonomy: true });
     assert.equal(await w.wf.robotPowerOnClick(ws, { pipelineState: 0 }, R, 'd', 'balance'), true);
     await waitFor(() => auto(w.log).length > 0);

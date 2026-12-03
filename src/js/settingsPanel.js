@@ -3,7 +3,7 @@ import { batteryMonitor } from './batterymonitor.js';
 import { ROS_COMMANDS, STATE, NAVIGATION_TARGETS, NAVIGATION_POSES, GESTURE_MANAGER } from './constants.js';
 import { showSyncedPopup } from './api.js';
 import { loadSettings, saveSetting } from './settings.js';
-import { applySounds, applyHeadMotion, stopBreath, startBreathNow, restartSpeech, navCommands, navigateTo, stopNavigation, retryNavigation, relocalizeAt, unstuckNavigation } from './workflow.js';
+import { applySounds, applyHeadMotion, stopBreath, startBreathNow, restartSpeech, navCommands, navigateTo, stopNavigation, retryNavigation, relocalizeAt, unstuckNavigation, parseTourStatus } from './workflow.js';
 import { handleStartMode } from './handlerButtonClick/handleMainButtonClick.js';
 import { closeAdminMenu } from './utils.js';
 
@@ -144,8 +144,7 @@ async function refreshNav() {
     const text = (mb.find(l => l.startsWith('text:')) || '').replace(/^text:\s*"?/, '').replace(/"$/, '');
     const owner = /adriano_autonomy/.test(goalId) ? 'tour' : (/navigation/.test(goalId) ? 'nav2points' : (goalId ? 'altro' : ''));
     const gr = (pick('GR ')[0] || '').replace('data:', '').trim();
-    let tour = null;
-    try { tour = JSON.parse(JSON.parse((pick('TOUR ')[0] || '').replace(/^data:\s*/, ''))); } catch (error) { tour = null; }
+    const tour = parseTourStatus(pick('TOUR ').join('\n'));   // the status comes on several lines (2026-12-03)
     // AMCL: x and y variance (covariance[0], [7]) and yaw variance ([35]) -> standard deviations.
     let loc = null;
     try {
