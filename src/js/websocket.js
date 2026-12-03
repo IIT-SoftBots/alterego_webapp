@@ -188,5 +188,13 @@ function setPower(power) {
     wss.clients.forEach((client) => { if (client.readyState === WebSocket.OPEN) client.send(msg); });
 }
 
+// settings-store.js (owner 2026-12-03): maintenance mode, owned by the server (settings.json). Sent alone, like power;
+// main.js shows the MANUTENZIONE banner from it.
+function setMaintenanceMode(on) {
+    pageState = { ...pageState, maintenanceMode: !!on };
+    const msg = JSON.stringify({ type: 'stateUpdate', data: { maintenanceMode: !!on } });
+    wss.clients.forEach((client) => { if (client.readyState === WebSocket.OPEN) client.send(msg); });
+}
+
 // pageState is reassigned on every update: use getPageState() (the exported pageState is the first object only).
-module.exports = { wss, broadcastState, pageState, getPageState, resetToInit, setBootIds, setPower };
+module.exports = { wss, broadcastState, pageState, getPageState, resetToInit, setBootIds, setPower, setMaintenanceMode };

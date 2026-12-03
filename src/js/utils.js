@@ -13,8 +13,15 @@ export function loadButtonState(buttonId) {
     return localStorage.getItem(buttonId) === 'true';
 }
 
+// Maintenance mode (owner 2026-12-03, server state maintenanceMode): the MANUTENZIONE banners on the main screen
+// and in the Settings panel. Not the "In manutenzione" visitor sign below (uiState.maintenance).
+export function showMaintenanceMode(on) {
+    document.querySelectorAll('.mm-banner').forEach(el => { el.hidden = !on; });
+}
+
 // Aggiorna l'interfaccia utente in base allo stato
 export function updateUI(state) {    
+    showMaintenanceMode(state.maintenanceMode === true);
 
     const mainBtn = document.getElementById('mainBtn');
     const secondBtn = document.getElementById('secondBtn');

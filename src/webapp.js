@@ -7,7 +7,8 @@ const fs = require('fs');
 const os = require('os'); // Add os module to get system information
 
 // Importa WebSocket
-const { wss, getPageState, resetToInit, setBootIds, setPower } = require('./js/websocket');
+const { wss, getPageState, resetToInit, setBootIds, setPower, setMaintenanceMode } = require('./js/websocket');
+const { createSettingsStore } = require('./settings-store');
 const { setupRobotHealth } = require('./robot-health');
 const { setupPowerMonitor } = require('./power-monitor');
 
@@ -43,31 +44,17 @@ function logStartupEntry(entry) {
 }
 app.get('/api/startup-log/recent', (_req, res) => res.json(recentStartup.slice(-20).reverse()));
 
-// Robot settings shown on the touch screen. Only these keys, only booleans; stored next to state.json.
-const SETTINGS_DEFAULTS = { autoShutdownOnDock: false, headMotion: true, headIdle: true, gestures: true, tourAutostart: true, vadBeep: true, wakeBeep: true, statusSounds: true };
-const settingsFile = path.join(__dirname, 'js', 'settings.json');
-function readSettings() {
-    try {
-        const saved = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
-        const out = Object.assign({}, SETTINGS_DEFAULTS);
-        Object.keys(SETTINGS_DEFAULTS).forEach(k => { if (typeof saved[k] === 'boolean') out[k] = saved[k]; });
-        return out;
-    } catch (error) {
-        return Object.assign({}, SETTINGS_DEFAULTS);
-    }
-}
-app.get('/api/settings', (_req, res) => res.json(readSettings()));
+// Robot settings shown on the touch screen (settings-store.js): only known keys, only booleans; stored next to
+// state.json. Maintenance mode is pushed to every page (setMaintenanceMode) and ends with the server's local day:
+// checked on every read, every minute, and at start (a reboot on a later day switches it off).
+const settingsStore = createSettingsStore({ file: path.join(__dirname, 'js', 'settings.json'), log: logStartupEntry,
+    onMaintenance: setMaintenanceMode });
+setMaintenanceMode(settingsStore.read().maintenanceMode);
+setInterval(() => settingsStore.read(), 60000);   // ponytail: switched off up to 60 s after midnight
+app.get('/api/settings', (_req, res) => res.json(settingsStore.read()));
 app.post('/api/settings', (req, res) => {
-    const body = req.body || {};
-    const keys = Object.keys(body);
-    if (!keys.length || keys.some(k => !(k in SETTINGS_DEFAULTS) || typeof body[k] !== 'boolean')) {
-        return res.status(400).json({ error: 'Invalid settings' });
-    }
-    const next = Object.assign(readSettings(), body);
-    fs.writeFileSync(settingsFile + '.tmp', JSON.stringify(next, null, 2));
-    fs.renameSync(settingsFile + '.tmp', settingsFile);
-    logStartupEntry({ serverTime: new Date().toISOString(), attemptId: 'settings', event: 'settings.changed',
-        detail: keys.map(k => `${k}=${body[k]}`).join(' ') });
+    const next = settingsStore.write(req.body);
+    if (!next) return res.status(400).json({ error: 'Invalid settings' });
     res.json(next);
 });
 

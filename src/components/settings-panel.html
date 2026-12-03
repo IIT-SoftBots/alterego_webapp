@@ -30,6 +30,7 @@
 
 <div id="settingsPanel" class="sg-panel">
   <div class="sg-head"><h2>Settings</h2><button class="sg-close" data-close>Close</button></div>
+  <div class="mm-banner" hidden><i class="fas fa-screwdriver-wrench"></i> MANUTENZIONE</div>
   <div class="sg-tabs">
     <button class="sg-tab active" data-tab="generale">Generale</button>
     <button class="sg-tab" data-tab="movimento">Movimento</button>
@@ -38,6 +39,8 @@
   </div>
   <div class="sg-body">
     <div class="sg-section active" data-section="generale">
+      <div class="sg-row"><div>Modalità manutenzione<small>Si spegne da sola a fine giornata. In manutenzione: niente spegnimento automatico alla base</small></div>
+        <button class="sg-toggle" data-setting="maintenanceMode">-</button></div>
       <div class="sg-row"><div>Auto power-off at the dock<small>Battery below 20 %: say tired, then power off both PCs</small></div>
         <button class="sg-toggle" data-setting="autoShutdownOnDock">-</button></div>
       <div class="sg-row"><div>Startup log<small>Last 20 events, newest first</small></div>

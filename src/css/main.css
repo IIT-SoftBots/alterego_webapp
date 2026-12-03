@@ -592,3 +592,8 @@ body, h1, h2, h3, h4, p, span, small, div, label, button, input, select, textare
     #popup .button-grid { gap: 12px; }
     #popup .control-button { min-height: 104px; font-size: 1.7rem; }
 }
+
+/* Maintenance mode banner (owner 2026-12-03): readable at arm's length, in the page flow (it never covers a button). */
+.mm-banner { background: #f59e0b; color: #111; font-weight: 800; font-size: 1.9rem; letter-spacing: 0.08em; text-align: center;
+    padding: 10px 16px; border-radius: 10px; margin: 6px 8px; }
+.mm-banner[hidden] { display: none; }

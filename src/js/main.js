@@ -4,7 +4,7 @@ import { ClickMonitor, clickMonitorClose, UnlockClickMonitor } from './handlerBu
 import { handleSecondButtonClick } from './handlerButtonClick/handleSecondButtonClick.js';
 
 // Importa le costanti e le funzioni utilities necessarie
-import { updateUI, loadComponent, closeAdminMenu, setVolume, closeVolumeMenu } from './utils.js';
+import { updateUI, loadComponent, closeAdminMenu, setVolume, closeVolumeMenu, showMaintenanceMode } from './utils.js';
 import { initSettingsPanel, openSettingsPanel, openStatusPanel, openNavPanel } from './settingsPanel.js';
 import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, applyPowerStatus, ownPopupAgeMs, liveSocket } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
@@ -63,9 +63,12 @@ function initWebSocket() {
             const newState = message.data;
             // Battery / emergency status read by the server every 2 s (power-monitor.js, P0-1/P0-2).
             if ('power' in newState) applyPowerStatus(newState.power, robotName);
-            if (Object.keys(newState).length === 1 && 'power' in newState) {
-                state.power = newState.power;
-                return;   // a reading only: no popup handling (it would close a local popup every 2 s)
+            // Server-owned values sent alone (power reading, maintenance mode): no popup handling (it would close a
+            // local popup, e.g. the docking spinner).
+            if (Object.keys(newState).every(k => k === 'power' || k === 'maintenanceMode')) {
+                Object.assign(state, newState);
+                if ('maintenanceMode' in newState) showMaintenanceMode(newState.maintenanceMode === true);
+                return;
             }
             const wasEmergency = state.pipelineState === STATE.RECOVERY_FROM_EMERGENCY;
             Object.assign(state, newState, {

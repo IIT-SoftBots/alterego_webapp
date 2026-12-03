@@ -34,6 +34,12 @@ function renderToggles(settings) {
 
 async function toggleSetting(key) {
     const current = (await loadSettings())[key];
+    if (key === 'maintenanceMode' && !current) {
+        const r = await Swal.fire({ title: 'Modalità manutenzione', icon: 'warning',
+            text: 'Attivare la modalità manutenzione? Si spegne da sola a fine giornata. Lo spegnimento automatico alla base non funziona finché è attiva.',
+            showCancelButton: true, confirmButtonText: 'Attiva', cancelButtonText: 'Annulla' });
+        if (!r.isConfirmed) return;
+    }
     const settings = await saveSetting(key, !current);
     renderToggles(settings);
     const { state, robotName } = ctx;

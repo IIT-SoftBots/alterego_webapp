@@ -239,7 +239,7 @@ async function testStartWaitsForBase() {
     const els = {};
     const el = () => ({ disabled: null, style: {}, textContent: '', innerHTML: '', classList: { add() {}, remove() {}, toggle() {} },
         querySelector: () => ({ textContent: '' }) });   // John's maintenance button needs toggle and querySelector
-    const document = { getElementById: id => (els[id] = els[id] || el()), querySelector: q => (els[q] = els[q] || el()) };
+    const document = { getElementById: id => (els[id] = els[id] || el()), querySelector: q => (els[q] = els[q] || el()), querySelectorAll: () => [] };
     const utils = await loadModule('utils.js', {
         './activity.js': { setRobotState() {} },   // John's activity screen
         './api.js': { sendLocalCommand() {} },
@@ -346,7 +346,7 @@ async function testRetryAfterFailedStart() {
     const els = {};
     const el = () => ({ disabled: null, style: {}, textContent: '', innerHTML: '', classList: { add() {}, remove() {}, toggle() {} },
         querySelector: () => ({ textContent: '' }) });   // John's maintenance button needs toggle and querySelector
-    const document = { getElementById: id => (els[id] = els[id] || el()), querySelector: q => (els[q] = els[q] || el()) };
+    const document = { getElementById: id => (els[id] = els[id] || el()), querySelector: q => (els[q] = els[q] || el()), querySelectorAll: () => [] };
     const utils = await loadModule('utils.js', {
         './activity.js': { setRobotState() {} },   // John's activity screen
         './api.js': { sendLocalCommand() {} },
@@ -1618,6 +1618,41 @@ async function testLowBatteryHomeRetriedAfterBusy() {
     assert.ok(w.log.commands.some(c => /target_location.*DOCK_STATION/.test(c)), 'the monitor tries the home again');
 }
 
+// Owner 2026-12-03 (decision D): maintenance mode. Its special settings come from MAINTENANCE_OVERRIDES in
+// settings.js (getSetting); the first one: no automatic power-off at the dock. The banner follows the state.
+async function testMaintenanceMode() {
+    // The real settings.js: the override applies only while maintenanceMode is on.
+    let served = { autoShutdownOnDock: true, maintenanceMode: true };
+    const st = await loadModule('settings.js', {}, { fetch: async () => ({ ok: true, json: async () => served }) });
+    await st.loadSettings();
+    assert.equal(st.getSetting('autoShutdownOnDock'), false, 'maintenance: auto power-off off');
+    assert.equal(st.getSetting('headMotion'), undefined, 'keys without an override: as served');
+    served = { autoShutdownOnDock: true, maintenanceMode: false };
+    await st.loadSettings();
+    assert.equal(st.getSetting('autoShutdownOnDock'), true, 'no maintenance: as set');
+    // Docking at low battery in maintenance: no power-off, logged with reason=maintenance.
+    const { wf, log } = await loadWorkflow({ present: new Set(), settings: { autoShutdownOnDock: false, maintenanceMode: true },
+        battery: { getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
+    assert.equal(await wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R), true);
+    await new Promise(r => setTimeout(r, 50));
+    assert.ok(!log.events.some(e => e.event === 'shutdown.begin'), 'maintenance: no power-off');
+    assert.match(log.events.find(e => e.event === 'shutdown.auto_skipped').detail, /^reason=maintenance level=12 /);
+    // The banner (main screen and Settings panel) from the state.
+    const banners = [{ hidden: true }, { hidden: true }];
+    const el = new Proxy({}, { get: (o, k) => k === 'style' ? {} : k === 'classList' ? { toggle() {}, add() {}, remove() {} } :
+        k === 'querySelector' ? () => el : k in o ? o[k] : (typeof k === 'string' && /^(add|remove)/.test(k) ? () => {} : undefined), set: (o, k, v) => { o[k] = v; return true; } });
+    const utils = await loadModule('utils.js', {
+        './api.js': { sendLocalCommand() {} },
+        './batterymonitor.js': { batteryMonitor: { getPowerAlert: () => false } },
+        './constants.js': { STATE: { INIT: 0, WORK_MODE: 3, PAUSED: 4, DOCKED: 5 }, UI_STATES: new Proxy({}, { get: () => ({ color: '', text: '' }) }) },
+        './activity.js': { setRobotState() {} }
+    }, { document: { getElementById: () => el, querySelector: () => el, querySelectorAll: sel => sel === '.mm-banner' ? banners : [] } });
+    try { utils.updateUI({ pipelineState: 3, maintenanceMode: true }); } catch (e) { /* other elements of the page */ }
+    assert.deepEqual(banners.map(b => b.hidden), [false, false], 'maintenance on: banners shown');
+    try { utils.updateUI({ pipelineState: 3, maintenanceMode: false }); } catch (e) { /* idem */ }
+    assert.deepEqual(banners.map(b => b.hidden), [true, true], 'maintenance off: banners hidden');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1633,7 +1668,7 @@ const TESTS = [
     testEndOfChargeRestartDisabled, testPowerMonitorLevels, testApplyPowerStatus,
     testFallbackNotDuringHome, testPowerReadingAppliedOnce,
     testLowBatteryRefusesStart, testOnlyKioskActs, testWritesFollowTheNewSocket,
-    testLowBatteryHomeRetriedAfterBusy
+    testLowBatteryHomeRetriedAfterBusy, testMaintenanceMode
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

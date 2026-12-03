@@ -1673,9 +1673,10 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName, { 
                 // Settings switch "Auto power-off at the dock" on (default OFF).
                 const attemptId = newStartupAttemptId();
                 // Owner 2026-12-03 ~15:00: the automatic power-off is back (the rest of the charging logic stays off).
+                // Maintenance mode turns it off (MAINTENANCE_OVERRIDES in settings.js).
                 const auto = getSetting('autoShutdownOnDock');
                 logStartupEvent(attemptId, auto ? 'shutdown.auto' : 'shutdown.auto_skipped',
-                    { detail: `${auto ? 'reason=low_battery_docked' : 'setting=off'} ${batteryDetail()}` });
+                    { detail: `${auto ? 'reason=low_battery_docked' : getSetting('maintenanceMode') ? 'reason=maintenance' : 'setting=off'} ${batteryDetail()}` });
                 sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.SAY_TIRED}`);
                 if (auto) {
                     await new Promise(r => setTimeout(r, 15000));
