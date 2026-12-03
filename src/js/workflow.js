@@ -1227,6 +1227,12 @@ async function homeDriveEnded(ws, robotName, { attemptId, stale = () => false, s
     showLoading(false);
     if (cancelled() || stale()) return false;   // the operator's own command already stopped the drive
     sendCommand(navCommands.stop(robotName), { attemptId, stage: 'home_cancel' });
+    if (homing) {
+        // Review round 4 (item 7): the low-battery path returns before its own stopAutonomy / stopHead; the
+        // autonomy node must not talk to visitors during the procedure.
+        await stopAutonomy(robotName);
+        await stopHead(robotName);
+    }
     if (state) homeFailedProcedure(ws, state, robotName);   // not awaited: it lasts until the operator acts
     return false;
 }

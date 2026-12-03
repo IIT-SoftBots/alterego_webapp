@@ -1744,6 +1744,11 @@ async function testHomingRetryKeepsHoming() {
     const retries = w.log.commands.filter(c => /move_base\/cancel/.test(c) && /target_location.*DOCK_STATION/.test(c));
     assert.equal(retries.length, 1, 'one retry (2 attempts)');
     assert.ok(!/data: stop/.test(retries[0]), 'homing retry: no tour "stop" (it would end homing): ' + retries[0].slice(0, 160));
+    // Review round 4 (item 7): autonomy and head stopped before the procedure (they would talk to visitors).
+    const stopIdx = w.log.order.findIndex(o => /rosnode kill \/adriano_autonomy/.test(o));
+    assert.ok(stopIdx >= 0 && stopIdx < w.log.order.indexOf('home.failed'), 'autonomy node stopped before the procedure');
+    const headIdx = w.log.order.findIndex(o => / stop$/.test(o) && /bash /.test(o));
+    assert.ok(headIdx >= 0 && headIdx < w.log.order.indexOf('home.failed'), 'head stopped before the procedure');
     w.wf.endHomeFailed({ send() {} }, state, 'test');   // end the repetition so the process can exit
 }
 
