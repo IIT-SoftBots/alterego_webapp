@@ -2004,10 +2004,14 @@ async function testAvviaWithEmergencyPressed() {
         globals: { setInterval: fn => { intervals.push(fn); return intervals.length; }, clearInterval() {} } });
     const state = { pipelineState: 0, startMode: 'full' };
     const start = w.wf.robotPowerOnClick({ send() {} }, state, R, 'a');
-    await waitFor(() => w.log.popups.length >= 3);   // the monitor ticked during the wait
-    assert.equal(state.pipelineState, 1, 'still ACTIVATE_ROBOT while the operator is asked to release the button');
-    assert.ok(!w.log.events.some(e => e.event === 'emergency.level'), 'no emergency from the level before the power-on check');
-    b.alert = false;                                 // the operator releases the button
+    // Review round 7 (item 4): on a failed assert the mocked wait loop ends too (b.alert false), so the test exits.
+    try {
+        await waitFor(() => w.log.popups.length >= 3);   // the monitor ticked during the wait
+        assert.equal(state.pipelineState, 1, 'still ACTIVATE_ROBOT while the operator is asked to release the button');
+        assert.ok(!w.log.events.some(e => e.event === 'emergency.level'), 'no emergency from the level before the power-on check');
+    } finally {
+        b.alert = false;                                 // the operator releases the button
+    }
     assert.equal(await start, true, 'the start goes on');
     assert.equal(state.pipelineState, 3);
     // After the power-on check, an emergency level in ACTIVATE_ROBOT (reload / read outage) still stops the start.
@@ -2143,4 +2147,4 @@ const TESTS = [
     for (const t of TESTS) if (!only || only.includes(t.name)) await t();
     console.log('startup fixes tests passed');
     process.exitCode = 0;
-})().catch(error => { console.error(error); process.exitCode = 1; });
+})().catch(error => { console.error(error); process.exit(1); });   // exit now: a failed test can leave a loop running
