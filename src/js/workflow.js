@@ -66,8 +66,8 @@ async function poweroffNUCs(ws, attemptId) {
 }
 
 // Home with the screen updated (battery return, tour return). sendDock false: the tour already sent DockStation.
-function homeAndShow(ws, state, robotName, sendDock = true, battery = false, lowBattery = false) {
-    robotHomeClick(ws, state, robotName, { sendDock, battery, lowBattery });
+function homeAndShow(ws, state, robotName, opts = {}) {
+    robotHomeClick(ws, state, robotName, opts);
     state.isRunning = false;
     ws.send(JSON.stringify({ type: 'stateUpdate', data: { isRunning: false } }));
     updateUI(state);
@@ -84,6 +84,7 @@ const TOUR_HOME_TIMEOUT_MS = 120000;   // battery return left to the tour: our o
 let lastTourStatus = null;      // last tour/status read in WORK_MODE (null: none yet)
 let tourHomeDeadline = null;    // battery return handed to the tour: fallback time for our own Home
 let tourHomeDone = false;       // this start's tour return already docked (both triggers see the same HOME)
+let tourHomeRetry = false;      // its Home was refused as busy: the next HOME read triggers it again (review round 4, item 5)
 let tourCheckAt = 0, tourCheckBusy = false;
 
 export const tourStatusCommand = robotName =>
@@ -129,13 +130,14 @@ export async function checkTourHome(ws, state, robotName, now = Date.now()) {
         // 2026-12-01 15:35 (measured): after Riprendi the first read already said HOME tour_go_home_battery and the
         // webapp never docked. A battery HOME always docks (in WORK_MODE, once per start).
         const battery_home = st && st.go_home === 'tour_go_home_battery';
-        if (st && isTourGoHome(st) && !tourHomeDone && (waiting || battery_home || (before && before.state !== 'HOME'))) {
+        if (st && isTourGoHome(st) && !tourHomeDone && (waiting || battery_home || tourHomeRetry || (before && before.state !== 'HOME'))) {
             tourHomeDone = true;
+            tourHomeRetry = false;
             const battery = waiting || st.go_home === 'tour_go_home_battery';
             tourHomeDeadline = null;
             batteryMonitor.setShouldAutoRestart(battery);
             logStartupEvent(newStartupAttemptId(), 'tour.home', { detail: `reason=${st.go_home} auto_restart=${battery}` });
-            homeAndShow(ws, state, robotName, false, battery);
+            homeAndShow(ws, state, robotName, { sendDock: false, battery, tourHome: true });
             return true;
         }
         if (waiting && now >= tourHomeDeadline) {
@@ -212,7 +214,7 @@ export async function needChargeHome(ws, state, robotName) {
     } else if (isTourGoHome(st)) {
         tourHomeDone = true;
         logStartupEvent(newStartupAttemptId(), 'tour.home', { detail: `reason=${st.go_home} auto_restart=true path=need_for_charge` });
-        homeAndShow(ws, state, robotName, false, true, true);
+        homeAndShow(ws, state, robotName, { sendDock: false, battery: true, lowBattery: true, tourHome: true });
         return 'tour_home';
     } else if (st && TOUR_DRIVING.includes(st.state)) {
         tourHomeDeadline = Date.now() + TOUR_HOME_TIMEOUT_MS;
@@ -221,7 +223,7 @@ export async function needChargeHome(ws, state, robotName) {
     } else {
         logStartupEvent(newStartupAttemptId(), 'battery.home_webapp', { detail: `tour=${st ? st.state : 'none'} homing=${!!fresh}` });
         if (!fresh) await sayTiredBeforeHome(robotName);   // homing: the autonomy node says it while the base drives
-        homeAndShow(ws, state, robotName, true, !!fresh, true);
+        homeAndShow(ws, state, robotName, { battery: !!fresh, lowBattery: true });
         return 'webapp';
     }
 }
@@ -1480,8 +1482,9 @@ export async function robotPowerOffClick(ws, state, do_check = true, attemptId =
 // with AUTONOMY.ENABLED the final return belongs to the autonomy tour program (owner, 2026-11-30).
 // P0-4 (audit 2026-12-03): Home and the docking are in the emergency guard (beginProcedure, as Start / Riprendi /
 // Pausa): after a press their commands are refused and DOCKED is never written over RECOVERY_FROM_EMERGENCY.
-// lowBattery: started by the low-battery rule (needChargeHome); battery: the autonomy node is "homing".
-export async function robotHomeClick(ws, state, robotName, { sendDock = true, battery = false, lowBattery = false } = {}) {
+// lowBattery: started by the low-battery rule (needChargeHome); battery: the autonomy node is "homing";
+// tourHome: the docking of a tour return (tourHomeDone set by its trigger).
+export async function robotHomeClick(ws, state, robotName, { sendDock = true, battery = false, lowBattery = false, tourHome = false } = {}) {
     const attemptId = newStartupAttemptId();
     const stale = beginProcedure(attemptId);
     const ready = await masterReadyOrReset(ws, state, attemptId, 'home');
@@ -1489,6 +1492,8 @@ export async function robotHomeClick(ws, state, robotName, { sendDock = true, ba
         // Review defect 10: the low-battery home was refused as busy (another check was running): it did not run,
         // so the monitor may try again on its next poll. Only on busy: a refused master goes to INIT anyway.
         if (ready === null && lowBattery) needChargeHandled = false;
+        // Review round 4 (item 5): a tour return refused as busy did not dock and was never tried again.
+        if (ready === null && tourHome) { tourHomeDone = false; tourHomeRetry = true; }
         return false;
     }
     cancelTourStart();   // a waiting tour start sends no further "start"

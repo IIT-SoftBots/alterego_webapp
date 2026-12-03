@@ -1788,6 +1788,30 @@ async function testNoAutoHomeAfterAcknowledgedFailure() {
     assert.equal(st3.homeFailedAck, false, 'Avvia clears it');
 }
 
+// Review round 4 (item 5, measured): the tour-return docking refused as busy (another master check running) was never
+// tried again: tourHomeDone stayed true and the retry returned 'skipped', 0 dockings. Both triggers.
+async function testTourHomeRetriedAfterBusy() {
+    const ws = { send() {} };
+    for (const path of ['need_charge', 'tour_check']) {
+        let release, checks = 0;
+        const tourOut = { value: tourMsg({ state: 'HOME', reason: 'tour_go_home_battery', go_home: 'tour_go_home_battery' }) };
+        const w = await loadWorkflow({ present: new Set([TTS, STT]), autonomy: true, tourOut, battery: { getPowerAlert: () => false },
+            api: { isRosMasterUp: () => ++checks === 1 ? new Promise(r => { release = r; }) : Promise.resolve(true), targetReachedCheck: async () => true } });
+        const state = { pipelineState: 3, startMode: 'full' };
+        const pause = w.wf.pauseProcedures(ws, state, R);   // its master check is still running
+        await waitFor(() => !!release);
+        const first = path === 'need_charge' ? await w.wf.needChargeHome(ws, state, R) : await w.wf.checkTourHome(ws, state, R, 1e12);
+        await new Promise(r => setTimeout(r, 30));
+        assert.ok(w.log.events.some(e => e.event === 'home.busy'), `${path}: refused as busy (${first})`);
+        release(true); await pause;
+        state.pipelineState = 3;
+        const again = path === 'need_charge' ? await w.wf.needChargeHome(ws, state, R) : await w.wf.checkTourHome(ws, state, R, 2e12);
+        await new Promise(r => setTimeout(r, 50));
+        assert.notEqual(again, 'skipped', `${path}: not skipped after the busy refusal`);
+        assert.ok(w.log.calls.includes('docking') || w.log.events.some(e => e.event === 'home.drive'), `${path}: the docking runs (${again})`);
+    }
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1805,7 +1829,8 @@ const TESTS = [
     testLowBatteryRefusesStart, testOnlyKioskActs, testWritesFollowTheNewSocket,
     testLowBatteryHomeRetriedAfterBusy, testMaintenanceMode,
     testAutoPowerOffNeedsFreshReading, testHomeCancelledNoRetry,
-    testHomingRetryKeepsHoming, testNoAutoHomeAfterAcknowledgedFailure
+    testHomingRetryKeepsHoming, testNoAutoHomeAfterAcknowledgedFailure,
+    testTourHomeRetriedAfterBusy
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
