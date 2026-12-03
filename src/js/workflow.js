@@ -236,9 +236,15 @@ let homeRunning = 0;   // robotHomeClick in progress (button, battery or tour re
 // checked as a level: the emergency is on while the state is WORK_MODE or PAUSED -> emergencyButtonPressed, once.
 let emergencyLevelPending = false;
 
+// Review defect 5: every open page ran a monitor and acted on it (two Homes, two CLEANUPs from two screens).
+// Only the kiosk page (the robot's own screen, served on localhost) acts; other pages only display the readings
+// (applyPowerStatus in main.js). ponytail: no location (node tests) counts as the kiosk.
+export const isKioskPage = () => typeof location === 'undefined' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+
 async function startPowerMonitor(ws, state, robotName){
     const POLLING_INTERVAL = 1500;
     stopPowerMonitor();   // exactly one monitor
+    if (!isKioskPage()) return false;
     needChargeHandled = false;
     emergencyLevelPending = true;
 
@@ -337,7 +343,7 @@ function stopPowerMonitor(){
 
 // Page load in WORK_MODE, PAUSED or DOCKED (main.js, P0-1): start the monitor unless this page already runs one.
 export function ensurePowerMonitor(ws, state, robotName) {
-    if (batteryInterval) return false;
+    if (batteryInterval || !isKioskPage()) return false;
     startPowerMonitor(ws, state, robotName);
     return true;
 }
@@ -1224,7 +1230,7 @@ export async function homeFailedProcedure(ws, state, robotName) {
     const attemptId = newStartupAttemptId();
     setHomeFailed(ws, state, true);
     logStartupEvent(attemptId, 'home.failed', { pipelineState: state.pipelineState });
-    homeFailedSpeech(ws, state, robotName, run, attemptId);
+    if (isKioskPage()) homeFailedSpeech(ws, state, robotName, run, attemptId);   // one speaker: the kiosk (defect 5)
     // The popup must show: wait until no other popup is up (showSyncedPopup refuses while one is visible).
     while (run === homeFailedRun && typeof Swal !== 'undefined' && Swal.isVisible()) {
         Swal.close();
@@ -1236,10 +1242,25 @@ export async function homeFailedProcedure(ws, state, robotName) {
     if (run === homeFailedRun) endHomeFailed(ws, state, 'operator');
 }
 
+// main.js: on page load, and when another screen sets homeFailed. Only the kiosk resumes (and speaks); on load the
+// whole procedure (popup + speech), on another screen's failure the speech only (its popup is already synced here).
+export function resumeHomeFailed(ws, state, robotName, onLoad) {
+    if (!state.homeFailed || homeFailedRun || !isKioskPage()) return false;
+    if ((state.pipelineState != STATE.WORK_MODE && state.pipelineState != STATE.PAUSED) || batteryMonitor.getPowerAlert()) {
+        endHomeFailed(ws, state, `resume_state_${state.pipelineState}`);
+        return false;
+    }
+    if (onLoad) { homeFailedProcedure(ws, state, robotName); return true; }
+    homeFailedRun = ++homeFailedSeq;
+    homeFailedSpeech(ws, state, robotName, homeFailedRun, newStartupAttemptId());
+    return true;
+}
+
 async function homeFailedSpeech(ws, state, robotName, run, attemptId) {
     const r = `/${robotName}`;
     const going = () => {
         if (run !== homeFailedRun) return false;
+        if (!state.homeFailed) { homeFailedRun = 0; return false; }   // cleared on another screen
         if (batteryMonitor.getPowerAlert()) { endHomeFailed(ws, state, 'emergency'); return false; }
         if (state.pipelineState != STATE.WORK_MODE && state.pipelineState != STATE.PAUSED) { endHomeFailed(ws, state, `state_${state.pipelineState}`); return false; }
         return true;
@@ -1256,7 +1277,7 @@ async function homeFailedSpeech(ws, state, robotName, run, attemptId) {
         await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && timeout 5 rostopic pub -1 ${r}/ego_speech std_msgs/String "it-it|NONE|${HOME_FAILED_LINE}" >/dev/null 2>&1; ` +
             `timeout 5 rostopic pub -1 ${r}/ego_speech std_msgs/String "it-it|NONE|(EOS)" >/dev/null 2>&1; true`, { attemptId, stage: 'home_failed_say' }, true);
         // Checked every second: the repetition stops within 1 s of the operator or the emergency.
-        for (let waited = 0; waited < HOME_FAILED_REPEAT_MS && run === homeFailedRun; waited += 1000) await new Promise(res => setTimeout(res, 1000));
+        for (let waited = 0; waited < HOME_FAILED_REPEAT_MS && run === homeFailedRun && state.homeFailed; waited += 1000) await new Promise(res => setTimeout(res, 1000));
     }
 }
 
@@ -1697,6 +1718,14 @@ export async function restartAuto(ws, state, robotName) {
     updateUI(state);
 
     return true;
+}
+
+// A display-only page (defect 5) does not see the emergency itself: when the kiosk moves the state to
+// RECOVERY_FROM_EMERGENCY (main.js), a procedure started on this page stops sending commands too.
+export function noteEmergencyElsewhere() {
+    emergencyCount++;
+    cancelTourStart();
+    homeFailedRun = 0;
 }
 
 export async function emergencyButtonPressed(ws, state, robotName) {

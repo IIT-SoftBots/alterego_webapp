@@ -9,7 +9,7 @@ import { initSettingsPanel, openSettingsPanel, openStatusPanel, openNavPanel } f
 import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, applyPowerStatus, ownPopupAgeMs } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
-import { overrideInitRobotState, restartAuto, ensurePowerMonitor, homeFailedProcedure, endHomeFailed } from './workflow.js';
+import { overrideInitRobotState, restartAuto, ensurePowerMonitor, resumeHomeFailed, isKioskPage, noteEmergencyElsewhere } from './workflow.js';
 import { initActivity } from './activity.js';
 import { initNavigation } from './navigation.js';
 import { initTroubleshoot } from './troubleshoot.js';   // TEST COPY
@@ -31,6 +31,7 @@ let ws;
 
 // Nome del robot nel file .bashrc
 let robotName;
+let pageReady = false;   // the load-time resume has run (decision B)
 
 // TEST COPY: resolved when the server sends the saved state (first stateUpdate)
 let gotInitialState;
@@ -69,6 +70,13 @@ function initWebSocket() {
                 uiState: { ...state.uiState, ...(newState.uiState || {}) }
             });
             
+            // Review defect 5: only the kiosk acts. It starts its monitor also when another screen started the robot;
+            // another screen stops its own running procedure when the kiosk saw the emergency.
+            if (pageReady && [STATE.WORK_MODE, STATE.PAUSED, STATE.DOCKED].includes(state.pipelineState)) ensurePowerMonitor(ws, state, robotName);
+            if (newState.pipelineState === STATE.RECOVERY_FROM_EMERGENCY && !isKioskPage()) noteEmergencyElsewhere();
+            // Another screen's drive home failed: the kiosk says the procedure (decision B, review defect 5).
+            if (newState.homeFailed && pageReady) resumeHomeFailed(ws, state, robotName, false);
+
             // Aggiorna l'interfaccia utente
             updateUI(state);
             gotInitialState();   // John: restoreStateWithoutCleanup waits on it
@@ -213,11 +221,9 @@ async function initApp() {
     // P0-1: after a reload nothing watched the emergency button, low battery or the tour return (the monitor
     // started only in Avvia). One monitor; it acts on the server's battery status (levels, not only changes).
     if ([STATE.WORK_MODE, STATE.PAUSED, STATE.DOCKED].includes(state.pipelineState)) ensurePowerMonitor(ws, state, robotName);
-    // Decision B: a failed drive home is resumed after a reload only while it is still the state.
-    if (state.homeFailed) {
-        if ([STATE.WORK_MODE, STATE.PAUSED].includes(state.pipelineState) && !batteryMonitor.getPowerAlert()) homeFailedProcedure(ws, state, robotName);
-        else endHomeFailed(ws, state, `reload_state_${state.pipelineState}`);
-    }
+    // Decision B: a failed drive home is resumed after a reload only while it is still the state (kiosk only).
+    resumeHomeFailed(ws, state, robotName, true);
+    pageReady = true;
 
     // Probe the base over SSH every 2 s while in INIT; updateUI keeps Start disabled until it answers.
     let batteryStarted = false;

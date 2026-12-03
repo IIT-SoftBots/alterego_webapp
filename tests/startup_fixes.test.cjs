@@ -1456,6 +1456,49 @@ async function testLowBatteryRefusesStart() {
     assert.deepEqual(popups, ['Accendi Adriano'], 'only the confirmation, no "Avvio non completato"');
 }
 
+// Review defect 5: only the kiosk page (served on localhost / 127.0.0.1) runs the power monitor and acts; a page
+// opened from another machine only displays. Also the failed-home speech: only the kiosk speaks.
+async function testOnlyKioskActs() {
+    const ws = { send() {} };
+    for (const [host, acts] of [['localhost', true], ['127.0.0.1', true], ['192.168.88.111', false], ['adriano.local', false]]) {
+        const intervals = [];
+        const w = await loadWorkflow({ present: new Set([TTS, STT]),
+            battery: { timerIsSet: () => true, getNeedCharge: () => true, getPowerAlert: () => true, checkNeedChargeTrigger: () => false, checkPowerAlertTrigger: () => false },
+            globals: { location: { hostname: host }, setInterval: fn => { intervals.push(fn); return intervals.length; }, clearInterval() {} } });
+        const state = { pipelineState: 3, startMode: 'full' };
+        assert.equal(w.wf.ensurePowerMonitor(ws, state, R), acts, `${host}: monitor`);
+        for (const f of intervals) await f();
+        await new Promise(r => setTimeout(r, 30));
+        assert.equal(state.pipelineState, acts ? 6 : 3, `${host}: ${acts ? 'acts on' : 'only displays'} the emergency`);
+    }
+    // A Home started on a display-only page stops sending commands once the kiosk reports the emergency.
+    {
+        let release;
+        const w = await loadWorkflow({ present: new Set([TTS, STT]), globals: { location: { hostname: '192.168.88.111' } },
+            api: { targetReachedCheck: () => new Promise(r => { release = r; }) } });
+        const state = { pipelineState: 3, startMode: 'full' };
+        const home = w.wf.robotHomeClick(ws, state, R);
+        await waitFor(() => !!release);
+        w.wf.noteEmergencyElsewhere();
+        release(true);
+        assert.equal(await home, false, 'remote page: Home ends after the kiosk saw the emergency');
+        assert.ok(!w.log.calls.includes('docking'), 'remote page: no docking');
+    }
+    for (const [host, acts] of [['localhost', true], ['192.168.88.111', false]]) {
+        // A failed drive home seen from another screen (homeFailed set): only the kiosk speaks.
+        const w2 = await loadWorkflow({ present: new Set([TTS, STT]), battery: { getPowerAlert: () => false }, globals: { location: { hostname: host } } });
+        const st = { pipelineState: 3, homeFailed: true };
+        assert.equal(w2.wf.resumeHomeFailed(ws, st, R, false), acts, `${host}: resume`);
+        await new Promise(r => setTimeout(r, 30));
+        assert.equal(w2.log.launches.some(c => /ego_speech/.test(c)), acts, `${host}: speech`);
+        st.homeFailed = false;   // cleared on another screen: the repetition stops
+        await new Promise(r => setTimeout(r, 30));
+        const n = w2.log.launches.length;
+        await new Promise(r => setTimeout(r, 50));
+        assert.equal(w2.log.launches.length, n, `${host}: stops when cleared elsewhere`);
+    }
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1470,7 +1513,7 @@ const TESTS = [
     testAvviaKillsWaitingLaunches, testKillWaitingLaunchesShell, testEndChargeCleanupBeforeReload,
     testEndOfChargeRestartDisabled, testPowerMonitorLevels, testApplyPowerStatus,
     testFallbackNotDuringHome, testPowerReadingAppliedOnce,
-    testLowBatteryRefusesStart
+    testLowBatteryRefusesStart, testOnlyKioskActs
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
