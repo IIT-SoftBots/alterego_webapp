@@ -1991,6 +1991,29 @@ async function testHomeCancelDuringStops() {
     assert.equal(state.pipelineState, 3, 'not DOCKED at Mostra1');
 }
 
+// Review round 5 (item 3, measured): homeFailedAck did not block checkTourHome: after the acknowledge, Pausa + Riprendi,
+// a HOME tour_go_home_battery status docked.
+async function testAckBlocksTourBatteryDock() {
+    const ws = { send() {} };
+    const AUTO = '/adriano_autonomy';
+    const present = new Set([TTS, STT, '/rosout', `/${R}/move_base`, `/${R}/navigation`, AUTO]);
+    const tourOut = { value: tourMsg({ state: 'IDLE', go_home: null }) };
+    const w = await loadWorkflow({ present, onLaunch: relaunching(present), autonomy: true, tourOut,
+        battery: { getPowerAlert: () => false, getNeedCharge: () => true, timerIsSet: () => true },
+        api: { targetReachedCheck: async () => true } });
+    const state = { pipelineState: 3, startMode: 'full', homeFailedAck: true };
+    await w.wf.pauseProcedures(ws, state, R);
+    await w.wf.restartFromPauseProcedures(ws, state, R);
+    tourOut.value = tourMsg({ state: 'HOME', reason: 'tour_go_home_battery', go_home: 'tour_go_home_battery' });
+    await w.wf.checkTourHome(ws, state, R, 1e12);
+    await new Promise(r => setTimeout(r, 50));
+    assert.ok(!w.log.calls.includes('docking') && !w.log.events.some(e => e.event === 'tour.home'), 'acknowledged: no battery dock from the tour');
+    assert.ok(w.log.events.some(e => e.event === 'battery.home_skipped' && /home_failed_acknowledged path=tour/.test(e.detail)), 'logged');
+    await w.wf.checkTourHome(ws, state, R, 2e12);
+    assert.equal(w.log.events.filter(e => e.event === 'battery.home_skipped').length, 1, 'logged once');
+    assert.equal(state.pipelineState, 3);
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -2010,7 +2033,8 @@ const TESTS = [
     testAutoPowerOffNeedsFreshReading, testHomeCancelledNoRetry,
     testHomingRetryKeepsHoming, testNoAutoHomeAfterAcknowledgedFailure,
     testTourHomeRetriedAfterBusy, testHomeFailedEchoIgnored, testTourHomeRetryResetOnRestart,
-    testAvviaWithEmergencyPressed, testHomeCancelDuringStops
+    testAvviaWithEmergencyPressed, testHomeCancelDuringStops,
+    testAckBlocksTourBatteryDock
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

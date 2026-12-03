@@ -135,6 +135,12 @@ export async function checkTourHome(ws, state, robotName, now = Date.now()) {
             tourHomeRetry = false;
             const battery = waiting || st.go_home === 'tour_go_home_battery';
             tourHomeDeadline = null;
+            // Review round 5 (item 3): after the operator acknowledged a failed drive home (homeFailedAck), the
+            // robot is moved by hand: no battery-reason dock from the tour's return either, until Avvia or an emergency.
+            if (battery && state.homeFailedAck) {
+                logStartupEvent(newStartupAttemptId(), 'battery.home_skipped', { detail: `home_failed_acknowledged path=tour reason=${st.go_home}` });
+                return false;   // tourHomeDone stays true: logged once per start
+            }
             batteryMonitor.setShouldAutoRestart(battery);
             logStartupEvent(newStartupAttemptId(), 'tour.home', { detail: `reason=${st.go_home} auto_restart=${battery}` });
             homeAndShow(ws, state, robotName, { sendDock: false, battery, tourHome: true });
@@ -142,6 +148,10 @@ export async function checkTourHome(ws, state, robotName, now = Date.now()) {
         }
         if (waiting && now >= tourHomeDeadline) {
             tourHomeDeadline = null;
+            if (state.homeFailedAck) {
+                logStartupEvent(newStartupAttemptId(), 'battery.home_skipped', { detail: 'home_failed_acknowledged path=tour_fallback' });
+                return false;
+            }
             logStartupEvent(newStartupAttemptId(), 'battery.home_fallback',
                 { detail: `no tour HOME in ${TOUR_HOME_TIMEOUT_MS / 1000} s, tour=${st ? st.state : 'none'}` });
             await sayTiredBeforeHome(robotName);
