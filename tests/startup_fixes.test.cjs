@@ -575,6 +575,7 @@ async function testTourBatteryHomeFirstRead() {
     assert.equal(await w.wf.checkTourHome(ws, { pipelineState: 3, startMode: 'full' }, R, 5000), true, 'battery HOME at the first read: dock');
     await waitFor(() => w.log.calls.includes('docking'));
     assert.ok(w.log.calls.includes('docking'), 'docking_backward runs');
+    assert.deepEqual(lowBatterySpeech(w), [], 'tour battery return: no webapp speech');
     assert.ok(w.log.events.some(e => e.event === 'battery.homing_drive'), 'homing order');
     assert.ok(!has(w.log.commands, /target_location.*DOCK_STATION/), 'no second DockStation');
 }
@@ -622,6 +623,7 @@ async function testNeedChargeHome() {
     assert.equal(await w.wf.checkTourHome(ws, st, R, Date.now() + 10000), true);
     await waitFor(() => w.log.calls.includes('docking'));
     assert.ok(w.log.calls.includes('docking') && !dockSent(w), 'docked without a second DockStation');
+    assert.deepEqual(lowBatterySpeech(w), [], 'checkTourHome battery return: no webapp speech');
     assert.ok(w.log.events.some(e => e.event === 'battery.home_by_tour'), 'path logged');
     // 2. Tour already HOME when need_for_charge fires: dock now, no DockStation; the watcher does not dock again.
     tourOut = { value: tourMsg(TOUR_HOME) };
