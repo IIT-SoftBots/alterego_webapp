@@ -565,7 +565,9 @@ export async function waitForPowerAlertTrigger(ws, needPower) {
  * @param {string} robotName - Name of the robot
  * @returns {Promise<boolean>} True if movement completed
  */
-export async function handleDockingMovement(ws, robotName, direction, maxLinDistance, attemptId) {
+// aborted(): true once an emergency came after the procedure started (P0-4). The emergency's CLEANUP also ends the
+// docking node; that vanish is not "move done": the move returns false with no "Fatto" popup.
+export async function handleDockingMovement(ws, robotName, direction, maxLinDistance, attemptId, aborted = () => false) {
     try {
         console.log("Starting " + direction + " movement...");
         await new Promise(resolve => setTimeout(resolve, 500));
@@ -601,7 +603,7 @@ export async function handleDockingMovement(ws, robotName, direction, maxLinDist
         const started = await waitForNodes([dockingNode], 10000);
         logStartupEvent(attemptId, 'startup.check', { stage: `docking_${direction}_node`, outcome: started.ready ? 'started' : 'not_seen' });
         // ponytail: a short move can end between two polls; as before this branch, not seen = done.
-        if (!started.ready) return true;
+        if (!started.ready) return !aborted();
 
         Swal.fire({
             title: 'Adriano si sta spostando ' + ((direction=="forward")?'in avanti':'indietro') + '…', text: 'Attendi…',
@@ -613,6 +615,10 @@ export async function handleDockingMovement(ws, robotName, direction, maxLinDist
             await new Promise(resolve => setTimeout(resolve, 1000));
             if (!await checkNodeStatus(dockingNode)) {
                 Swal.close();
+                if (aborted()) {
+                    logStartupEvent(attemptId, 'startup.check', { stage: `docking_${direction}_node`, outcome: 'emergency' });
+                    return false;
+                }
                 await showSyncedPopup(ws, {
                     title: 'Fatto', text: 'Spostamento completato',
                     icon: 'success', timer: 1500, showConfirmButton: false

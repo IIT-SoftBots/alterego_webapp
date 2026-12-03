@@ -977,6 +977,77 @@ async function testTourFailureFallsBackToStartupDrive() {
     assert.equal(drive(w.log), 0, 'paused during the popup: no drive');
 }
 
+// P0-4 (audit 2026-12-03): an emergency during Torna in base or its docking. The emergency's CLEANUP also ends the
+// docking node, which handleDockingMovement read as "move done", and DOCKED was written over RECOVERY_FROM_EMERGENCY.
+async function testEmergencyDuringHomeAndDocking() {
+    const states = [];
+    const ws = { send: m => { const d = JSON.parse(m).data; if (d && 'pipelineState' in d) states.push(d.pipelineState); } };
+    let w, state, abortedSeen;
+    // 1. Press during the docking move; the move itself reports done (as the old api did when the node vanished).
+    w = await loadWorkflow({ present: new Set(), api: { handleDockingMovement: async (_ws, _r, dir, _d, _id, aborted) => {
+        w.log.calls.push('docking');
+        await w.wf.emergencyButtonPressed(ws, state, R);
+        abortedSeen = typeof aborted === 'function' && aborted();
+        return true; } } });
+    state = { pipelineState: 3, startMode: 'full' };
+    const homed = await w.wf.robotHomeClick(ws, state, R);
+    assert.ok(!states.includes(5), 'never DOCKED');
+    assert.equal(state.pipelineState, 6, 'RECOVERY_FROM_EMERGENCY stays');
+    assert.equal(abortedSeen, true, 'the docking move is told about the emergency');
+    assert.equal(homed, false, 'Home reports the abort');
+    assert.equal(w.log.order.filter(o => /^loading:/.test(o)).pop(), 'loading:false', 'spinner down');
+    // 2. Press during the stops before the drive: no DockStation, no docking.
+    states.length = 0;
+    let pressed = false;
+    w = await loadWorkflow({ present: new Set(), onLaunch: c => { if (!pressed && /handshake_cancel/.test(c)) { pressed = true; w.wf.emergencyButtonPressed(ws, state, R); } } });
+    state = { pipelineState: 3, startMode: 'full' };
+    const homed2 = await w.wf.robotHomeClick(ws, state, R);
+    assert.ok(pressed);
+    assert.ok(!has(w.log.commands, /target_location.*DOCK_STATION/), 'no DockStation after the press');
+    assert.equal(homed2, false);
+    assert.ok(!w.log.calls.includes('docking'), 'no docking after the press');
+    assert.equal(state.pipelineState, 6);
+    assert.ok(!states.includes(5));
+    // 3. No emergency: DOCKED as before.
+    states.length = 0;
+    w = await loadWorkflow({ present: new Set() });
+    state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await w.wf.robotHomeClick(ws, state, R), true);
+    assert.equal(state.pipelineState, 5);
+}
+
+// P0-4, api side: the docking node vanishes because of the emergency CLEANUP -> false, no "Fatto" popup.
+async function testDockingMoveEmergency() {
+    let nodeUp = true, aborted = false;
+    const popups = [];
+    const loadApi = () => loadModule('api.js', {
+        './batterymonitor.js': { batteryMonitor: {} },
+        './constants.js': { NUC_BASE_IP: '', ROS_CATKIN_WS: '', ROS_HOSTNAME: '', ROS_IP: '', ROS_MASTER_URI: '', ROS_SRC_FOLDER: '',
+            ROS_COMMANDS: { SETUP: 'base' }, LAUNCH_COMMANDS: { DOCKING: 'docking_launch' } },
+        './utils.js': { updateBatteryGraphics() {} },
+        './startupLog.js': { logStartupEvent() {} }
+    }, {
+        setTimeout: fn => setTimeout(fn, 0), WebSocket: { OPEN: 1 },
+        Swal: { isVisible: () => false, close() {}, showLoading() {}, fire: p => { popups.push(p.title); return Promise.resolve({ isConfirmed: true }); } },
+        fetch: async (url) => {
+            if (url === '/grep-command') {
+                const out = nodeUp ? `/${R}/wheels/docking\n` : '';
+                nodeUp = false; aborted = true;   // the press comes right after the move started: CLEANUP ends the node
+                return { ok: true, json: async () => ({ output: out }) };
+            }
+            return { ok: true, json: async () => ({ success: true }) };
+        }
+    });
+    let api = await loadApi();
+    const ws = { send() {}, readyState: 1 };
+    assert.equal(await api.handleDockingMovement(ws, R, 'forward', 0, 'a', () => aborted), false, 'emergency: not done');
+    assert.ok(!popups.includes('Fatto'), 'no "move done" popup');
+    nodeUp = true; aborted = false; popups.length = 0;
+    api = await loadApi();
+    assert.equal(await api.handleDockingMovement(ws, R, 'forward', 0, 'a', () => false), true, 'no emergency: done as before');
+    assert.ok(popups.includes('Fatto'));
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -986,7 +1057,8 @@ const TESTS = [
     testTour, testAutonomyTour, testNavigation, testTourHome,
     testNeedChargeHome, testTourBatteryHomeFirstRead, testNeedChargeHoming, testBatteryTiredLine,
     testRelocalize, testTourAutostart, testTourWaitsForStartupDrive, testEmergencyStopsProcedures,
-    testRestartSpeechOnlyInWorkMode, testTourFailureFallsBackToStartupDrive
+    testRestartSpeechOnlyInWorkMode, testTourFailureFallsBackToStartupDrive,
+    testEmergencyDuringHomeAndDocking, testDockingMoveEmergency
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

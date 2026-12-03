@@ -609,7 +609,7 @@ async function checkForPowerOn(ws, robotName){
     return true;
 }
 
-export async function activateRobotProcedures(ws, robotName, attemptId) {
+export async function activateRobotProcedures(ws, robotName, attemptId, stale = () => false) {
     logStartupEvent(attemptId, 'startup.phase', { stage: 'roscore', outcome: 'dispatched' });
     const roscoreAccepted = await sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.ROSCORE}`,
         { attemptId, stage: 'roscore' });
@@ -649,7 +649,7 @@ export async function activateRobotProcedures(ws, robotName, attemptId) {
     }
 
     // Docking Backward
-    const backwardComplete =  await handleDockingMovement(ws, robotName, "backward", 0.5, attemptId);
+    const backwardComplete =  await handleDockingMovement(ws, robotName, "backward", 0.5, attemptId, stale);
     logStartupEvent(attemptId, 'startup.check', { stage: 'docking_backward', outcome: backwardComplete ? 'reported_complete' : 'failed' });
     if (!backwardComplete) {
         return false;
@@ -1027,11 +1027,13 @@ export async function stopRobotMovement(ws, robotName){
     return true;
 }
 
-export async function goHomeProcedures(ws, robotName, sendDock = true, battery = false) {
+// home: { attemptId, stale } from robotHomeClick (emergency guard, P0-4). Returns false when an emergency came.
+export async function goHomeProcedures(ws, robotName, sendDock = true, battery = false, { attemptId, stale = () => false } = {}) {
 
     // No drive with the arm out (HANDSHAKE_CLEAR). After sayTiredBeforeHome the status is final: no wait.
-    await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} )`, null, true);
-    if (battery && AUTONOMY.ENABLED) return batteryHomeDrive(robotName, sendDock);
+    await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} )`, { attemptId, stage: 'home_handshake' }, true);
+    if (stale()) return false;
+    if (battery && AUTONOMY.ENABLED) return batteryHomeDrive(robotName, sendDock, { attemptId, stale });
 
     // Send Home
     await stopAutonomy(robotName, true);   // tour stop + engagement off; the node stays for the pose restore
@@ -1045,10 +1047,12 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT}`);
     await new Promise(r => setTimeout(r, 3000));
     await headStopped;
+    if (stale()) return false;   // emergency during the stops: no DockStation
     
     // Navigation from current position to home room
     // sendDock false: the autonomy tour already published DockStation (its own return home); never a second one.
-    if (sendDock) sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`);  // Doubled to be sure
+    if (sendDock) sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`,
+        { attemptId, stage: 'home_dock_station' });
     await new Promise(r => setTimeout(r, 4000));
     await stopAutonomy(robotName);   // now the node, the detector and their roslaunch parents (pose restored 0.4 s after DockStation)
 
@@ -1062,6 +1066,7 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
         await new Promise(r => setTimeout(r, 2000));
     }
     while (!targetReached);
+    if (stale()) return false;
 /*
     var approachActive = true;
     do {
@@ -1079,12 +1084,14 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
 // (asks to pass, head straight / face while speaking) and the head stack stay until the dock drive ends; STT is off
 // (homingCommand, repeated here for the tour-HOME path). Then the same stops as the Home button, before the docking.
 // The manual Home button keeps the old order (owner's rules name the battery go-home only).
-async function batteryHomeDrive(robotName, sendDock) {
+async function batteryHomeDrive(robotName, sendDock, { attemptId, stale = () => false } = {}) {
     const local = `${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && `;
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT}`);
-    if (sendDock) sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`);
-    logStartupEvent(newStartupAttemptId(), 'battery.homing_drive', { detail: `send_dock=${sendDock}` });
+    if (sendDock) sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`,
+        { attemptId, stage: 'home_dock_station' });
+    logStartupEvent(attemptId || newStartupAttemptId(), 'battery.homing_drive', { detail: `send_dock=${sendDock}` });
     while (!(await targetReachedCheck(robotName))) await new Promise(r => setTimeout(r, 2000));
+    if (stale()) return false;
     await stopAutonomy(robotName);   // "stop" ends homing, then the node and the detector
     const headStopped = stopHead(robotName);
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION} /${robotName}${LAUNCH_COMMANDS.STOP_FACE_TRACKING}`);
@@ -1150,7 +1157,7 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
     logStartupEvent(attemptId, 'startup.state', { stage: 'activate_robot', pipelineState: state.pipelineState });
     
     // Activate Robot Core nodes and moves backward
-    const activated = await activateRobotProcedures(ws, robotName, attemptId);
+    const activated = await activateRobotProcedures(ws, robotName, attemptId, stale);
     if (abortedByEmergency(stale, attemptId, ws, state)) return false;
     if (!activated){
         logStartupEvent(attemptId, 'startup.failed', { stage: 'activate_robot', pipelineState: state.pipelineState });
@@ -1215,21 +1222,26 @@ export async function robotPowerOffClick(ws, state, do_check = true, attemptId =
 // Home: the operator's button ("Torna in base"), the low-battery return, and (sendDock false) the docking after
 // the autonomy tour's own return home (checkTourHome). The webapp never starts a go-home at the end of a tour:
 // with AUTONOMY.ENABLED the final return belongs to the autonomy tour program (owner, 2026-11-30).
+// P0-4 (audit 2026-12-03): Home and the docking are in the emergency guard (beginProcedure, as Start / Riprendi /
+// Pausa): after a press their commands are refused and DOCKED is never written over RECOVERY_FROM_EMERGENCY.
 export async function robotHomeClick(ws, state, robotName, { sendDock = true, battery = false } = {}) {
-    if (!(await masterReadyOrReset(ws, state, newStartupAttemptId(), 'home'))) return false;
+    const attemptId = newStartupAttemptId();
+    const stale = beginProcedure(attemptId);
+    if (!(await masterReadyOrReset(ws, state, attemptId, 'home'))) return false;
     cancelTourStart();   // a waiting tour start sends no further "start"
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
-
+    try {
     // Send Home
-    const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery);
+    const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery, { attemptId, stale });
+    if (fwdDistance === false || abortedByEmergency(stale, attemptId, ws, state)) return false;
 
     // Dock to charging station
-    const dockProc= await dockingProcedures(ws, state, fwdDistance, robotName);
-
-    showLoading(false);
-
+    return await dockingProcedures(ws, state, fwdDistance, robotName, { attemptId, stale });
+    } finally {
+        showLoading(false);
+    }
 }
 
 // Riprendi / Pausa / Torna in base need the ROS master that only Avvia starts. 2026-12-02: after a power cut the
@@ -1405,14 +1417,14 @@ export async function pauseProcedures(ws, state, robotName) {
     }
 }
 
-export async function dockingProcedures(ws, state, maxLinDistance, robotName) {
+export async function dockingProcedures(ws, state, maxLinDistance, robotName, { attemptId, stale = () => false } = {}) {
     
     // Kill all movement
     stopRobotMovement(ws, robotName);
 
-    // Prepare to docking Forward
-    const forwardComplete =  await handleDockingMovement(ws, robotName, "forward", maxLinDistance);
-    if (!forwardComplete) {
+    // Prepare to docking Forward. stale: an emergency's CLEANUP also ends the docking node, which is not "move done".
+    const forwardComplete =  await handleDockingMovement(ws, robotName, "forward", maxLinDistance, attemptId, stale);
+    if (!forwardComplete || abortedByEmergency(stale, attemptId, ws, state)) {
         return false;
     }
 
@@ -1440,6 +1452,7 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName) {
         //}
     }
 
+    if (abortedByEmergency(stale, attemptId, ws, state)) return false;   // never DOCKED over RECOVERY_FROM_EMERGENCY
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.DOCKED);
 
