@@ -1095,6 +1095,83 @@ async function testHomeDriveDeadline() {
     assert.equal(state.pipelineState, 6);
 }
 
+// P0-5 (audit 2026-12-03): Avvia first ends the launches still waiting for a master, on the base and the vision PC,
+// before roscore; the end-of-charge restart reloads the page only after the CLEANUP was sent.
+async function testAvviaKillsWaitingLaunches() {
+    const NAV = [`/${R}/move_base`, `/${R}/navigation`];
+    for (const mode of ['full', 'static']) {
+        let w;
+        w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), globals: {
+            fetch: async (url, o) => { const c = o && o.body ? JSON.parse(o.body).command : '';
+                if (/oslaunch --wait/.test(c)) w.log.order.push(`base_kill ${c}`);
+                return { ok: true, json: async () => ({ output: 'waiting_launches_killed=1' }) }; } } });
+        assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a', mode), true, mode);
+        const o = w.log.order.map(x => String(x));
+        const baseKill = o.findIndex(x => x.startsWith('base_kill base && '));
+        const visionKill = o.findIndex(x => x.startsWith('local && ') && x.includes(w.wf.KILL_WAITING_LAUNCHES));
+        const roscore = o.findIndex(x => /launch_roscore/.test(x));
+        assert.ok(baseKill >= 0 && visionKill >= 0, `${mode}: both PCs`);
+        assert.ok(baseKill < roscore && visionKill < roscore, `${mode}: before roscore (${baseKill}, ${visionKill}, ${roscore})`);
+        assert.ok(w.log.events.some(e => e.stage === 'kill_waiting_launches' && /base waiting_launches_killed=1/.test(e.detail)), `${mode}: logged`);
+    }
+}
+
+async function testEndChargeCleanupBeforeReload() {
+    let w;
+    w = await loadWorkflow({ present: new Set(), globals: { window: { location: { reload: () => w.log.order.push('reload') } } } });
+    await w.wf.endChargeProcedures({ send() {} }, { pipelineState: 5 });
+    await new Promise(r => setTimeout(r, 50));
+    const o = w.log.order;
+    assert.ok(o.indexOf('cleanup') >= 0 && o.indexOf('cleanup') < o.indexOf('reload'), `CLEANUP before the reload (${o.indexOf('cleanup')}, ${o.indexOf('reload')})`);
+}
+
+// P0-5, the kill command under real processes (bash, pgrep, ps on Linux): a waiting launch, its wrapper and an
+// autonomy waitThen loop die; a launch with a live node child (argument __name:=) and that node stay. Master up:
+// nothing is killed.
+async function testKillWaitingLaunchesShell() {
+    const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+    const { spawn, execSync } = require('node:child_process');
+    const { KILL_WAITING_LAUNCHES: cmd } = (await loadWorkflow({ present: new Set() })).wf;
+    assert.ok(!cmd.includes("'"), 'no single quote (bash -c)');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'killwait-'));
+    const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return false; } };
+    const start = (script) => { const c = spawn('bash', ['-c', script], { detached: true, stdio: 'ignore' }); c.unref(); return c.pid; };
+    const pids = [];
+    const run = (rosnodeExit) => {
+        fs.writeFileSync(path.join(dir, 'rosnode'), `#!/bin/sh\nexit ${rosnodeExit}\n`, { mode: 0o755 });
+        return execSync(`bash -c '${cmd}'`, { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } }).toString().trim();
+    };
+    try {
+        // roslaunch waiting for a master: one process, no child (exec -a sets its command line).
+        const waiting = start('exec -a "python3 /opt/ros/noetic/bin/roslaunch --wait alterego_robot imu.launch" sleep 300');
+        // A wrapper like toLaunchLog: bash -c "... roslaunch --wait ..." with the waiting roslaunch as its child.
+        const wrapper = start('bash -c "exec -a \\"python3 roslaunch --wait alterego_text2speech x.launch\\" sleep 300"; true # roslaunch --wait wrapper');
+        // waitThen (autonomy): a loop that has not launched yet; its children are sleep / rostopic.
+        const waitThen = start('for i in $(seq 120); do sleep 1; done; echo roslaunch --wait adriano_autonomy autonomy.launch');
+        // A running launch: its node child carries __name:= (sh -c keeps its own command line with "; true").
+        const running = start('sh -c "sleep 300; true" __name:=wheels_controller & sleep 300; true # roslaunch --wait alterego_robot wheels.launch');
+        pids.push(waiting, wrapper, waitThen, running);
+        await new Promise(r => setTimeout(r, 400));
+        const node = Number(execSync(`pgrep -f "__name:=wheels_controller"`).toString().trim().split('\n')[0]);
+        assert.ok(alive(node), 'fake node runs');
+        pids.push(node);
+        assert.equal(run(0), 'waiting_launches=master_up', 'master up: nothing');
+        await new Promise(r => setTimeout(r, 200));
+        assert.ok([waiting, wrapper, waitThen, running, node].every(alive), 'master up: every process alive');
+        const out = run(1);
+        assert.match(out, /^waiting_launches_killed=\d+$/, out);
+        await new Promise(r => setTimeout(r, 500));
+        assert.ok(!alive(waiting), 'waiting roslaunch killed');
+        assert.ok(!alive(waitThen), 'waitThen loop killed');
+        assert.ok(!alive(wrapper), 'wrapper of a waiting launch ended');
+        assert.ok(alive(running), 'running launch kept');
+        assert.ok(alive(node), 'its node kept');
+    } finally {
+        for (const p of pids) { try { process.kill(-p, 'SIGKILL'); } catch (e) { /* gone */ } try { process.kill(p, 'SIGKILL'); } catch (e) { /* gone */ } }
+        try { execSync('pkill -KILL -f "__name:=wheels_controller"; true'); } catch (e) { /* none */ }
+    }
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1105,7 +1182,8 @@ const TESTS = [
     testNeedChargeHome, testTourBatteryHomeFirstRead, testNeedChargeHoming, testBatteryTiredLine,
     testRelocalize, testTourAutostart, testTourWaitsForStartupDrive, testEmergencyStopsProcedures,
     testRestartSpeechOnlyInWorkMode, testTourFailureFallsBackToStartupDrive,
-    testEmergencyDuringHomeAndDocking, testDockingMoveEmergency, testHomeDriveDeadline
+    testEmergencyDuringHomeAndDocking, testDockingMoveEmergency, testHomeDriveDeadline,
+    testAvviaKillsWaitingLaunches, testKillWaitingLaunchesShell, testEndChargeCleanupBeforeReload
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

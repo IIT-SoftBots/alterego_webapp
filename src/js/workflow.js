@@ -598,6 +598,33 @@ async function deactivateRobot(ws) {
     sendCommand(ROS_COMMANDS.CLEAR_LOG);
 }
 
+// P0-5 (audit 2026-12-03): launches still waiting for a master (roslaunch --wait) survive an emergency or a failed
+// Riprendi / Home and joined the next Avvia's master before the IMU check and the warnings. Avvia now ends them first,
+// on the base and on the vision PC. Owner's condition: kill only what cannot make the robot move by being killed.
+// - Only with no master (rosnode list fails): a launch waiting for a master has then started no node.
+// - roslaunch starts its nodes as its own child processes, each with a "__name:=" argument, and only after the
+//   master answers (wait_for_master loop in roslaunch's _launch_master runs before any node is spawned).
+//   A matching process is killed only when no descendant of it carries "__name:=": a waiting roslaunch, its
+//   bash wrapper, or a waitThen loop (autonomy) that has not launched yet. A roslaunch parent of live nodes, or a
+//   wrapper above one, is never touched, also when its master is gone.
+// INT for roslaunch (KeyboardInterrupt), TERM for the bash wrappers (they ignore INT). No single quotes (bash -c '...').
+export const KILL_WAITING_LAUNCHES = 'if timeout 3 rosnode list >/dev/null 2>&1; then echo waiting_launches=master_up; else ' +
+    'has_node() { for c in $(pgrep -P $1); do ps -o args= -p $c | grep -q "__name:=" && return 0; has_node $c && return 0; done; return 1; }; ' +
+    'n=0; for p in $(pgrep -f "[r]oslaunch --wait"); do has_node $p || { kill -INT $p 2>/dev/null; kill -TERM $p 2>/dev/null; n=$((n+1)); }; done; ' +
+    'echo waiting_launches_killed=$n; fi';
+
+async function killWaitingLaunches(attemptId) {
+    let base = 'no_answer';
+    try {
+        const r = await fetch('/grep-command', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ command: `${ROS_COMMANDS.SETUP} && ${KILL_WAITING_LAUNCHES}` }) });
+        if (r.ok) base = String((await r.json()).output || '').trim();
+    } catch (error) { /* base not reachable: roscore below fails and says so */ }
+    const res = await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ${KILL_WAITING_LAUNCHES}`, { attemptId, stage: 'kill_waiting_launches' }, true);
+    const vision = String((res && res.output) || 'no_answer').trim();
+    logStartupEvent(attemptId, 'startup.phase', { stage: 'kill_waiting_launches', outcome: 'completed', detail: `base ${base}; vision ${vision}` });
+}
+
 async function checkForPowerOn(ws, robotName){
 
     // Wait for Power Alert Trigger before moving
@@ -610,6 +637,7 @@ async function checkForPowerOn(ws, robotName){
 }
 
 export async function activateRobotProcedures(ws, robotName, attemptId, stale = () => false) {
+    await killWaitingLaunches(attemptId);
     logStartupEvent(attemptId, 'startup.phase', { stage: 'roscore', outcome: 'dispatched' });
     const roscoreAccepted = await sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.ROSCORE}`,
         { attemptId, stage: 'roscore' });
@@ -844,6 +872,7 @@ export async function ensureSpeechReady(robotName, attemptId) {
 // "Start without motion": roscore, face tracking, TTS and STT only. No IMU, wheels, body
 // activation, backward move, breath or navigation, so the robot can be tested while it must not move.
 async function staticProcedures(ws, robotName, attemptId) {
+    await killWaitingLaunches(attemptId);
     logStartupEvent(attemptId, 'startup.phase', { stage: 'roscore', outcome: 'dispatched', detail: 'mode=static' });
     const accepted = await sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.ROSCORE}`,
         { attemptId, stage: 'roscore' });
@@ -1482,8 +1511,8 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName, { 
 // ----------- ASYNC ROUTINES WITH STATE CHANGE -------------------- //
 export async function endChargeProcedures(ws, state) {
     
-    // Stop Robot
-    stopRobot(ws);
+    // Stop Robot. Awaited (P0-5): the reload used to come before the CLEANUP was even sent.
+    await stopRobot(ws);
     
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.RESTART_AUTO);
