@@ -57,13 +57,13 @@ async function loadWorkflow({ present, masterUp = true, onLaunch = () => {}, bat
             ...battery
         } },
         './constants.js': {
-            ROS_COMMANDS: { SETUP: 'base', SETUP_LOCAL: 'local', CLEAR_LOG: 'clear' },
+            ROS_COMMANDS: { SETUP: 'base', SETUP_LOCAL: 'local', CLEAR_LOG: 'clear', CLEANUP: 'cleanup' },
             LAUNCH_COMMANDS: anyCommand('', { KILL_SPEECH: `kill_speech; rosnode kill ${STT} ${TTS}`, TTS: 'launch_tts', STT2: 'launch_stt', FACE_TRACKING: 'launch_face',
                 BREATH: 'launch_breath', SAY_TIRED: 'launch_say_tired', NAVIGATION: 'launch_nav', ROSCORE: 'launch_roscore',
                 TOUR_NAVIGATION: 'launch_tour_nav', TOUR_STATE_MACHINE: 'launch_tour_sm',
                 TOUR_NODES: ['/obstacle_manager', '/navigation_server', '/top_level_state_machine_node'] }),
             HEAD_STACK: { SCRIPT: 'HS', NODES: ['/head_command_arbiter', '/head_attention'] },
-            STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3, PAUSED: 4 },
+            STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3, PAUSED: 4, DOCKED: 5, RECOVERY_FROM_EMERGENCY: 6 },
             AUTONOMY: { ENABLED: autonomy, WAVE: false, ENV: 'autoenv', LOG: 'log', ARGS: 'args', NODE: '/adriano_autonomy',
                 DETECTOR: '/social_gesture_detector', TOUR_TOPIC: '/tour/command', TOUR_STATUS: '/tour/status',
                 FRAME_HOST: 'h', FRAME_PORT: 1 },
@@ -109,6 +109,8 @@ async function testPauseLifecycle() {
     const o = w.log.order;
     const i = re => o.findIndex(x => re.test(x));
     assert.ok(i(/kill_speech/) < i(/data: stop/), 'speech before the tour stop');
+    // ANIMA-LIVE-72: a drive the tour does not own (startup drive, Navigazione target) is cancelled too.
+    assert.ok(w.log.commands.some(c => /move_base\/cancel/.test(c)), 'Pausa cancels the move_base goal');
     assert.equal(o[0], 'pause.begin');
     assert.ok(i(/^gone_check$/) > i(/data: stop/), 'the check runs after the kills');
     assert.ok(i(/^pause\.complete$/) > i(/^gone_check$/), 'pause.complete after the check');
@@ -870,6 +872,48 @@ async function testNoMasterBlocksResumePauseHome() {
 
 // A hung await leaves the event loop empty and node exits 0: fail unless the end is reached.
 process.exitCode = 1;
+// ANIMA-LIVE-68: the emergency button during Start, Riprendi or Pausa. The procedure launches nothing more after the
+// press, never writes WORK_MODE or PAUSED over RECOVERY_FROM_EMERGENCY, and no tour start follows.
+async function testEmergencyStopsProcedures() {
+    const NAV = [`/${R}/move_base`, `/${R}/navigation`];
+    const states = [];
+    const ws = { send: m => { const d = JSON.parse(m).data; if (d && 'pipelineState' in d) states.push(d.pipelineState); } };
+    let w, state, pressed = false;
+    const pressOn = re => c => { if (!pressed && re.test(c)) { pressed = true; w.wf.emergencyButtonPressed(ws, state, R); } };
+
+    // Start: the press comes with the TTS launch (stand-up phase).
+    let present = new Set([TTS, STT, '/rosout', ...NAV, '/adriano_autonomy']);
+    w = await loadWorkflow({ present, autonomy: true, onLaunch: pressOn(/launch_tts/) });
+    state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'e1'), false);
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(pressed);
+    assert.equal(state.pipelineState, 6, 'RECOVERY_FROM_EMERGENCY stays');
+    assert.ok(!states.includes(3), 'never WORK_MODE');
+    assert.ok(!w.log.commands.some(c => /launch_nav|target_location/.test(c)), 'no navigation after the press');
+    assert.ok(!w.log.launches.some(c => /data: start/.test(c)), 'no tour start');
+    assert.ok(w.log.events.some(e => e.event === 'emergency.refused' || e.event === 'emergency.aborted'));
+
+    // Riprendi: the press comes with the TTS relaunch.
+    pressed = false; states.length = 0;
+    present = new Set(['/rosout', '/adriano_autonomy']);
+    w = await loadWorkflow({ present, autonomy: true, onLaunch: c => { relaunching(present)(c); pressOn(/launch_tts/)(c); } });
+    state = { pipelineState: 4, startMode: 'full', isPowered: true };
+    assert.equal(await w.wf.restartFromPauseProcedures(ws, state, R), false);
+    assert.equal(state.pipelineState, 6);
+    assert.ok(!states.includes(3), 'Riprendi: never WORK_MODE');
+    assert.ok(!w.log.launches.some(c => /data: start/.test(c)), 'Riprendi: no tour start');
+
+    // Pausa: the press comes with the speech kill; the nodes then vanish (CLEANUP), which must not read as paused.
+    pressed = false; states.length = 0;
+    present = new Set([TTS, STT, '/rosout']);
+    w = await loadWorkflow({ present, onLaunch: pressOn(/kill_speech/) });
+    state = { pipelineState: 3, startMode: 'full' };
+    assert.equal(await w.wf.pauseProcedures(ws, state, R), false);
+    assert.equal(state.pipelineState, 6);
+    assert.ok(!states.includes(4), 'Pausa: never PAUSED');
+}
+
 (async () => {
     await testBothPresent();
     await testRelaunchOnlyMissing();
@@ -898,6 +942,7 @@ process.exitCode = 1;
     await testRelocalize();
     await testTourAutostart();
     await testTourWaitsForStartupDrive();
+    await testEmergencyStopsProcedures();
     console.log('startup fixes tests passed');
     process.exitCode = 0;
 })().catch(error => { console.error(error); process.exitCode = 1; });

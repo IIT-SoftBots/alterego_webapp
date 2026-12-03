@@ -1,9 +1,37 @@
-import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer, waitForNodes, waitForNodesGone, isRosMasterUp} from './api.js';
+import { sendCommand as rawSendCommand, sendLocalCommand as rawSendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer, waitForNodes, waitForNodesGone, isRosMasterUp} from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE, AUTONOMY, HEAD_STACK, NAVIGATION_TARGETS, NAVIGATION_POSES } from './constants.js';
 import { showLoading, updateUI } from './utils.js';
 import { logStartupEvent, newStartupAttemptId } from './startupLog.js';
 import { loadSettings, getSetting } from './settings.js';
+
+// Audit 2026-12-01 (ANIMA-LIVE-68): the emergency button ran CLEANUP and set RECOVERY_FROM_EMERGENCY, but a Start,
+// Riprendi or Pausa already running went on: it launched more nodes and then wrote WORK_MODE or PAUSED over the
+// emergency. Now each of these procedures registers its attemptId with the emergency count at its start; after a
+// press, its commands are refused (logged) and it returns false before any state change.
+// ponytail: only commands that carry the procedure's attemptId are refused; the launches inside api.js
+// (initializeSystem, docking) end with their phase, then the phase check below stops the procedure.
+let emergencyCount = 0;
+const procedureCounts = new Map();
+function beginProcedure(attemptId) {
+    procedureCounts.set(attemptId, emergencyCount);
+    return () => procedureCounts.get(attemptId) !== emergencyCount;   // true: an emergency came after the start
+}
+const refusedAfterEmergency = startup => {
+    const id = startup && startup.attemptId;
+    if (!id || !procedureCounts.has(id) || procedureCounts.get(id) === emergencyCount) return false;
+    logStartupEvent(id, 'emergency.refused', { stage: startup.stage || '' });
+    return true;
+};
+const sendCommand = (command, startup, ...rest) =>
+    refusedAfterEmergency(startup) ? Promise.resolve(false) : rawSendCommand(command, startup, ...rest);
+const sendLocalCommand = (command, startup, ...rest) =>
+    refusedAfterEmergency(startup) ? Promise.resolve(undefined) : rawSendLocalCommand(command, startup, ...rest);
+function abortedByEmergency(stale, attemptId, ws, state) {
+    if (!stale()) return false;
+    logStartupEvent(attemptId, 'emergency.aborted', { pipelineState: state.pipelineState });
+    return true;
+}
 
 var batteryInterval;
 
@@ -1064,6 +1092,7 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
     mode = retryStandUp ? (state.startMode || 'full') : (mode || 'full');
     logStartupEvent(attemptId, 'startup.begin', { pipelineState: state.pipelineState, isPowered: state.isPowered,
         detail: `mode=${mode}` + (retryStandUp ? ' retry_from=stand_up' : '') });
+    const stale = beginProcedure(attemptId);
     setStartFailed(ws, state, false);
     setStartMode(ws, state, mode);
     await loadSettings();
@@ -1081,13 +1110,16 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
     logStartupEvent(attemptId, 'startup.state', { stage: 'activate_robot', pipelineState: state.pipelineState });
     
     // Activate Robot Core nodes and moves backward
-    if (!(await activateRobotProcedures(ws, robotName, attemptId))){
+    const activated = await activateRobotProcedures(ws, robotName, attemptId);
+    if (abortedByEmergency(stale, attemptId, ws, state)) return false;
+    if (!activated){
         logStartupEvent(attemptId, 'startup.failed', { stage: 'activate_robot', pipelineState: state.pipelineState });
         setStartFailed(ws, state, 'activate_robot');   // the finally below hides the overlay (John's fix)
         return false;
     }
     }
     
+    if (abortedByEmergency(stale, attemptId, ws, state)) return false;
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.STAND_UP);
     logStartupEvent(attemptId, 'startup.state', { stage: 'stand_up', pipelineState: state.pipelineState });
@@ -1095,6 +1127,7 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
     // Activate all the rest of nodes 
     const stoodUp = mode === 'static' ? await staticProcedures(ws, robotName, attemptId)
         : await standUpProcedures(ws, robotName, attemptId, { navigation: mode === 'full' });
+    if (abortedByEmergency(stale, attemptId, ws, state)) return false;
     if (!stoodUp){
         logStartupEvent(attemptId, 'startup.failed', { stage: 'stand_up', pipelineState: state.pipelineState });
         setStartFailed(ws, state, 'stand_up');
@@ -1201,6 +1234,7 @@ async function masterReadyOrReset(ws, state, attemptId, action) {
 export async function restartFromPauseProcedures(ws, state, robotName) {
     const attemptId = newStartupAttemptId();
     logStartupEvent(attemptId, 'resume.begin', { pipelineState: state.pipelineState, detail: `mode=${state.startMode}` });
+    const stale = beginProcedure(attemptId);
     if (!(await masterReadyOrReset(ws, state, attemptId, 'resume'))) return false;
     await loadSettings();
     const noMotion = state.startMode === 'static';
@@ -1217,7 +1251,9 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
     // Start Breath Rosbag (not in the no-motion mode)
     if (!noMotion) startBreath(robotName, attemptId);
 
-    if (!(await ensureSpeechReady(robotName, attemptId))) {
+    const speechReady = await ensureSpeechReady(robotName, attemptId);
+    if (abortedByEmergency(stale, attemptId, ws, state)) return false;
+    if (!speechReady) {
         logStartupEvent(attemptId, 'resume.failed', { stage: 'speech', pipelineState: state.pipelineState });
         showSyncedPopup(ws, {
             title: 'Speech not ready',
@@ -1240,6 +1276,7 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
             text: `Non attivi dopo ${RESUME_AUTONOMY_MS / 1000} s: ${up.missing.join(', ')}. Il robot parla, ma il tour non partirà.`, icon: 'warning' });
     }
 
+    if (abortedByEmergency(stale, attemptId, ws, state)) return false;
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.WORK_MODE);
     logStartupEvent(attemptId, 'resume.complete', { pipelineState: state.pipelineState });
@@ -1271,13 +1308,16 @@ export async function pauseProcedures(ws, state, robotName) {
     const attemptId = newStartupAttemptId();
     logStartupEvent(attemptId, 'pause.begin', { pipelineState: state.pipelineState, detail: `mode=${state.startMode}` });
     // false = not paused; the caller then reads pipelineState (INIT here) and shows Avvia.
+    const stale = beginProcedure(attemptId);
     if (!(await masterReadyOrReset(ws, state, attemptId, 'pause'))) return false;
     // Speech first, not awaited, so the autonomy stop below is not delayed: a live speech2text beeps on "Adriano".
     const killSpeech = () => sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.KILL_SPEECH}`,
         { attemptId, stage: 'kill_speech' });
     killSpeech();
-    cancelTourStart();   // a waiting tour start sends no further "start"
-    if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
+    // Audit 2026-12-01 (ANIMA-LIVE-72): the tour "stop" cancels only the tour's own goal. A drive the tour does not
+    // own (startup drive to Mostra1, a Navigazione target) went on under the pause. Same stop as Navigazione >
+    // Interrompi: tour "stop", move_base cancel (nav2points ends its drive on PREEMPTED). Not awaited, like the speech.
+    stopNavigation(ws, state, robotName, 'interrupt', attemptId);
 
     showLoading(true);
     try {
@@ -1297,12 +1337,14 @@ export async function pauseProcedures(ws, state, robotName) {
 
     await headStopped;
     let check = await waitForNodesGone(pauseNodes(robotName), PAUSE_PROCS, PAUSE_GONE_MS);
+    if (abortedByEmergency(stale, attemptId, ws, state)) return false;
     if (!check.gone) {
         logStartupEvent(attemptId, 'pause.check', { stage: 'nodes', outcome: 'retry', detail: check.alive.join(',').slice(0, 200) });
         killSpeech();
         await stopAutonomy(robotName);
         check = await waitForNodesGone(pauseNodes(robotName), PAUSE_PROCS, PAUSE_RETRY_MS);
     }
+    if (abortedByEmergency(stale, attemptId, ws, state)) return false;
     if (!check.gone) {
         logStartupEvent(attemptId, 'pause.failed', { stage: 'nodes', pipelineState: state.pipelineState, detail: check.alive.join(',').slice(0, 200) });
         showSyncedPopup(ws, {
@@ -1409,6 +1451,7 @@ export async function restartAuto(ws, state, robotName) {
 }
 
 export async function emergencyButtonPressed(ws, state, robotName) {
+    emergencyCount++;   // a running Start / Riprendi / Pausa stops (beginProcedure)
     cancelTourStart();   // a waiting tour start sends no further "start"
     // Triggered when power_alert = true
 
