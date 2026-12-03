@@ -1339,7 +1339,7 @@ async function testPowerMonitorLevels() {
     assert.equal(docks(w), 1, 'Riprendi with need_for_charge: home');
 
     // 3. Reload in WORK_MODE while the emergency is on (its change happened before the reload): stop, once.
-    for (const [from, expect] of [[3, 6], [4, 6], [5, 5], [0, 0]]) {
+    for (const [from, expect] of [[1, 6], [2, 6], [3, 6], [4, 6], [5, 5], [0, 0]]) {
         b = { timer: true, need: false, alert: true };
         m = mk(b);
         w = await loadWorkflow(m.opts);

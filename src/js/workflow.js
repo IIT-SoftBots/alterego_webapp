@@ -268,7 +268,8 @@ async function startPowerMonitor(ws, state, robotName){
 
                 if (emergencyLevelPending && !powerStale) {
                     emergencyLevelPending = false;
-                    if (batteryMonitor.getPowerAlert() && (fsmState == STATE.WORK_MODE || fsmState == STATE.PAUSED)) {
+                    // Review round 4 (item 11): also during a start (ACTIVATE_ROBOT, STAND_UP): it must stop too.
+                    if (batteryMonitor.getPowerAlert() && [STATE.ACTIVATE_ROBOT, STATE.STAND_UP, STATE.WORK_MODE, STATE.PAUSED].includes(fsmState)) {
                         logStartupEvent(newStartupAttemptId(), 'emergency.level', { pipelineState: fsmState, detail: batteryDetail() });
                         emergencyButtonPressed(ws, state, robotName);
                         return;
