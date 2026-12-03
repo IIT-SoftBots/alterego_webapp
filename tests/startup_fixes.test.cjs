@@ -1178,7 +1178,7 @@ async function testKillWaitingLaunchesShell() {
     const pids = [];
     const run = (rosnodeExit) => {
         fs.writeFileSync(path.join(dir, 'rosnode'), `#!/bin/sh\nexit ${rosnodeExit}\n`, { mode: 0o755 });
-        return execSync(`bash -c '${cmd}'`, { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } }).toString().trim();
+        return execSync(`bash -c '${cmd}'`, { env: { ...process.env, COLUMNS: '80', PATH: `${dir}:${process.env.PATH}` } }).toString().trim();
     };
     try {
         // roslaunch waiting for a master: one process, no child (exec -a sets its command line).
@@ -1187,8 +1187,10 @@ async function testKillWaitingLaunchesShell() {
         const wrapper = start('bash -c "exec -a \\"python3 roslaunch --wait alterego_text2speech x.launch\\" sleep 300"; true # roslaunch --wait wrapper');
         // waitThen (autonomy): a loop that has not launched yet; its children are sleep / rostopic.
         const waitThen = start('for i in $(seq 120); do sleep 1; done; echo roslaunch --wait adriano_autonomy autonomy.launch');
-        // A running launch: its node child carries __name:= (sh -c keeps its own command line with "; true").
-        const running = start('sh -c "sleep 300; true" __name:=wheels_controller & sleep 300; true # roslaunch --wait alterego_robot wheels.launch');
+        // A running launch: its node child carries __name:= (sh -c keeps its own command line with "; true"), after
+        // more than 200 characters, as real node lines do (review 2026-12-03: ps -o args= cut it at COLUMNS=80).
+        const longPath = '/home/alterego-base/catkin_ws/devel/lib/alterego_robot/' + 'x'.repeat(200) + '/wheels_controller_node';
+        const running = start(`sh -c "sleep 300; true" ${longPath} __name:=wheels_controller & sleep 300; true # roslaunch --wait alterego_robot wheels.launch`);
         pids.push(waiting, wrapper, waitThen, running);
         await new Promise(r => setTimeout(r, 400));
         const node = Number(execSync(`pgrep -f "__name:=wheels_controller"`).toString().trim().split('\n')[0]);

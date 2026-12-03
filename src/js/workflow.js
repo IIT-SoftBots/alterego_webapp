@@ -648,10 +648,11 @@ async function deactivateRobot(ws) {
 //   master answers (wait_for_master loop in roslaunch's _launch_master runs before any node is spawned).
 //   A matching process is killed only when no descendant of it carries "__name:=": a waiting roslaunch, its
 //   bash wrapper, or a waitThen loop (autonomy) that has not launched yet. A roslaunch parent of live nodes, or a
-//   wrapper above one, is never touched, also when its master is gone.
+//   wrapper above one, is never touched, also when its master is gone. The whole command line is read from
+//   /proc/<pid>/cmdline: "ps -o args=" cuts it at $COLUMNS (80), and a long node line lost its __name:= (review 2026-12-03).
 // INT for roslaunch (KeyboardInterrupt), TERM for the bash wrappers (they ignore INT). No single quotes (bash -c '...').
 export const KILL_WAITING_LAUNCHES = 'if timeout 3 rosnode list >/dev/null 2>&1; then echo waiting_launches=master_up; else ' +
-    'has_node() { for c in $(pgrep -P $1); do ps -o args= -p $c | grep -q "__name:=" && return 0; has_node $c && return 0; done; return 1; }; ' +
+    'has_node() { for c in $(pgrep -P $1); do tr "\\0" " " < /proc/$c/cmdline 2>/dev/null | grep -q "__name:=" && return 0; has_node $c && return 0; done; return 1; }; ' +
     'n=0; for p in $(pgrep -f "[r]oslaunch --wait"); do has_node $p || { kill -INT $p 2>/dev/null; kill -TERM $p 2>/dev/null; n=$((n+1)); }; done; ' +
     'echo waiting_launches_killed=$n; fi';
 
