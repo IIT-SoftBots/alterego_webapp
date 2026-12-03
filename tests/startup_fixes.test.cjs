@@ -1301,6 +1301,21 @@ async function testPowerMonitorLevels() {
         await tick(m);
         assert.ok(w.log.events.filter(e => e.event === 'emergency.level').length <= 1, 'once');
     }
+    // 3b. Review defect 3: the emergency is pressed during a read outage (timer cleared, baselines reset, so no
+    //     change is seen when readings resume): the level is checked again on the first new reading.
+    b = { timer: true, need: false, alert: false };
+    m = mk(b);
+    w = await loadWorkflow(m.opts);
+    state = { pipelineState: 3, startMode: 'full' };
+    w.wf.ensurePowerMonitor(ws, state, R);
+    await tick(m);
+    b.timer = false;
+    await tick(m);
+    b.alert = true;
+    await tick(m);
+    b.timer = true;
+    await tick(m);
+    assert.equal(state.pipelineState, 6, 'emergency pressed during the outage: acted on when readings resume');
     // 4. Home already running (operator's button) when need_for_charge comes: no second home.
     b = { timer: true, need: false, alert: false };
     let release;

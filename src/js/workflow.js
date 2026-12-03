@@ -313,7 +313,11 @@ async function startPowerMonitor(ws, state, robotName){
                         
                     }
                 }
-            }       
+            } else {
+                // Review defect 3: no readings (3 failed reads clear the timer and the change baselines). An emergency
+                // pressed now is no change when readings resume: check the level again on the first new reading.
+                emergencyLevelPending = true;
+            }
 
             // Autonomy tour that went home by itself: dock (outside the battery block: works without a battery reading).
             if (AUTONOMY.ENABLED && state.pipelineState == STATE.WORK_MODE) await checkTourHome(ws, state, robotName);
