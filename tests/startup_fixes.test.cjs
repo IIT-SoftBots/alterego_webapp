@@ -16,8 +16,10 @@ const EVENT_RE = /^([a-z]+\.)?[a-z_]{2,40}$/;  // server whitelist in src/webapp
 async function loadWorkflow({ present, masterUp = true, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' }, stuck = new Set(),
     waitReply = () => 'data: "{\\"state\\": \\"NAVIGATING\\"}"', api = {}, globals = {} }) {
     const log = { launches: [], events: [], popups: [], order: [], commands: [], calls: [] };
+    log.cfg = null;   // set below: a test may change a setting while a procedure runs
     // headIdle false: the tests written before the head controller keep face_tracking.launch (testHeadStack covers ON).
     const cfg = { autoShutdownOnDock: true, headMotion: true, headIdle: false, gestures: true, ...settings };
+    log.cfg = cfg;
     let ids = 0;
     const waitForNodes = async (nodes) => {
         const missing = nodes.filter(n => !present.has(n));
@@ -302,7 +304,7 @@ async function testBatteryAge() {
 // Owner 2026-12-03 ~15:00 (decision C): the automatic power-off at the dock is back, with the Settings switch.
 async function testLowBatteryShutdownLogged() {
     let { wf, log } = await loadWorkflow({ present: new Set(), settings: { autoShutdownOnDock: true },
-        battery: { getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
+        battery: { timerIsSet: () => true, getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
     assert.equal(await wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R), true);
     await new Promise(r => setTimeout(r, 50));  // robotPowerOffClick is not awaited
     const auto = log.events.find(e => e.event === 'shutdown.auto');
@@ -314,7 +316,7 @@ async function testLowBatteryShutdownLogged() {
     assert.equal(begin && begin.id, auto.id, 'switch on: both PCs power off (same attemptId)');
     // Switch off: no power-off, logged.
     ({ wf, log } = await loadWorkflow({ present: new Set(), settings: { autoShutdownOnDock: false },
-        battery: { getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } }));
+        battery: { timerIsSet: () => true, getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } }));
     assert.equal(await wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R), true);
     await new Promise(r => setTimeout(r, 50));
     assert.ok(!log.events.some(e => e.event === 'shutdown.begin'), 'switch off: no power-off');
@@ -447,7 +449,7 @@ async function testStartModes() {
 
 async function testAutoShutdownSetting() {
     const { wf, log } = await loadWorkflow({ present: new Set(), settings: { autoShutdownOnDock: false },
-        battery: { getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
+        battery: { timerIsSet: () => true, getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
     assert.equal(await wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R), true);
     await new Promise(r => setTimeout(r, 50));
     assert.ok(has(log.launches, /launch_say_tired/), 'says tired also when auto power-off is off (John 30/11)');
@@ -1632,7 +1634,7 @@ async function testMaintenanceMode() {
     assert.equal(st.getSetting('autoShutdownOnDock'), true, 'no maintenance: as set');
     // Docking at low battery in maintenance: no power-off, logged with reason=maintenance.
     const { wf, log } = await loadWorkflow({ present: new Set(), settings: { autoShutdownOnDock: false, maintenanceMode: true },
-        battery: { getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
+        battery: { timerIsSet: () => true, getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
     assert.equal(await wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R), true);
     await new Promise(r => setTimeout(r, 50));
     assert.ok(!log.events.some(e => e.event === 'shutdown.begin'), 'maintenance: no power-off');
@@ -1653,6 +1655,48 @@ async function testMaintenanceMode() {
     assert.deepEqual(banners.map(b => b.hidden), [true, true], 'maintenance off: banners hidden');
 }
 
+// Review 2026-12-03 (blocker, defect 9): the automatic power-off at the dock acts only on a fresh real reading under
+// 20 %, re-checks after its 15 s wait, and does not write DOCKED over the INIT of the power-off.
+async function testAutoPowerOffNeedsFreshReading() {
+    const dock = async (battery, settings = { autoShutdownOnDock: true }, during) => {
+        const states = [];
+        const w = await loadWorkflow({ present: new Set(), settings, battery: { getReadingAgeMs: () => 800, getIsDocked: () => true, ...battery },
+            globals: during ? { setTimeout: (fn, ms) => { if (ms === 15000) during(w); return setTimeout(fn, 0); } } : {} });
+        const state = { pipelineState: 3 };
+        const ws = { send: m => { const d = JSON.parse(m).data; if (d && 'pipelineState' in d) states.push(d.pipelineState); } };
+        await w.wf.dockingProcedures(ws, state, 0.0, R);
+        await new Promise(r => setTimeout(r, 30));
+        return { off: w.log.events.some(e => e.event === 'shutdown.begin'), w, state, states,
+            skipped: (w.log.events.filter(e => e.event === 'shutdown.auto_skipped').pop() || {}).detail || '' };
+    };
+    let r = await dock({ timerIsSet: () => false, getBatteryLevel: () => 0 });
+    assert.equal(r.off, false, 'no reading yet (level 0): no power-off');
+    assert.match(r.skipped, /^reason=no_fresh_reading/);
+    r = await dock({ timerIsSet: () => true, getStale: () => true, getBatteryLevel: () => 15 });
+    assert.equal(r.off, false, 'stale 15 %: no power-off');
+    r = await dock({ timerIsSet: () => true, getBatteryLevel: () => 0 });
+    assert.equal(r.off, false, 'fresh 0 % (file not written yet): no power-off');
+    r = await dock({ timerIsSet: () => false, getBatteryLevel: () => 15 });
+    assert.equal(r.off, false, 'readings stopped (timer cleared), old 15 %: no power-off');
+    r = await dock({ timerIsSet: () => true, getBatteryLevel: () => 15 });
+    assert.equal(r.off, true, 'fresh 15 %: power-off');
+    assert.equal(r.state.pipelineState, 0, 'ends in INIT');
+    assert.ok(!r.states.includes(5), 'no DOCKED written around the power-off');
+    // During the 15 s: an emergency, maintenance mode, or another state -> no power-off.
+    r = await dock({ timerIsSet: () => true, getBatteryLevel: () => 15 }, undefined, w => w.wf.emergencyButtonPressed({ send() {} }, { pipelineState: 3 }, R));
+    assert.equal(r.off, false, 'emergency during the wait');
+    r = await dock({ timerIsSet: () => true, getBatteryLevel: () => 15 }, undefined, w => { w.log.cfg.autoShutdownOnDock = false; w.log.cfg.maintenanceMode = true; });
+    assert.equal(r.off, false, 'maintenance switched on during the wait');
+    assert.match(r.skipped, /reason=maintenance after_wait/);
+    const st2 = { pipelineState: 3 };
+    const w3 = await loadWorkflow({ present: new Set(), settings: { autoShutdownOnDock: true },
+        battery: { timerIsSet: () => true, getBatteryLevel: () => 15, getReadingAgeMs: () => 1, getIsDocked: () => true },
+        globals: { setTimeout: (fn, ms) => { if (ms === 15000) st2.pipelineState = 4; return setTimeout(fn, 0); } } });
+    await w3.wf.dockingProcedures({ send() {} }, st2, 0.0, R);
+    await new Promise(r2 => setTimeout(r2, 30));
+    assert.ok(!w3.log.events.some(e => e.event === 'shutdown.begin'), 'state changed during the wait: no power-off');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1668,7 +1712,8 @@ const TESTS = [
     testEndOfChargeRestartDisabled, testPowerMonitorLevels, testApplyPowerStatus,
     testFallbackNotDuringHome, testPowerReadingAppliedOnce,
     testLowBatteryRefusesStart, testOnlyKioskActs, testWritesFollowTheNewSocket,
-    testLowBatteryHomeRetriedAfterBusy, testMaintenanceMode
+    testLowBatteryHomeRetriedAfterBusy, testMaintenanceMode,
+    testAutoPowerOffNeedsFreshReading
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

@@ -1667,21 +1667,40 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName, { 
         // (it was already commented out; no webapp code waits for is_charging).
         //while (!batteryMonitor.getIsCharging()){
             await loadSettings();
-            if (batteryMonitor.getBatteryLevel() < 20) {
+            // Review 2026-12-03 (blocker): only a fresh real reading counts. Level 0 is the value before any reading;
+            // a stale file (older than 30 s) or no reading at all (timer cleared) is not a low battery.
+            const level = batteryMonitor.getBatteryLevel();
+            const fresh = batteryMonitor.timerIsSet() && !batteryMonitor.getStale();
+            if (level < 20 && !(fresh && level > 0)) {
+                logStartupEvent(newStartupAttemptId(), 'shutdown.auto_skipped', { detail: `reason=no_fresh_reading ${batteryDetail()}` });
+            } else if (level < 20) {
                 // Low battery at the dock: the robot says it is tired, then STAYS ON and charges (state DOCKED).
                 // 2026-11-30 (John): it used to power off both NUCs 15 s later, with no confirmation (seen on 30/11 at 12:18).
                 // Power Off stays available on the Spegni button. The old automatic power-off runs only with the
                 // Settings switch "Auto power-off at the dock" on (default OFF).
-                const attemptId = newStartupAttemptId();
+                const offId = newStartupAttemptId();
                 // Owner 2026-12-03 ~15:00: the automatic power-off is back (the rest of the charging logic stays off).
                 // Maintenance mode turns it off (MAINTENANCE_OVERRIDES in settings.js).
                 const auto = getSetting('autoShutdownOnDock');
-                logStartupEvent(attemptId, auto ? 'shutdown.auto' : 'shutdown.auto_skipped',
+                logStartupEvent(offId, auto ? 'shutdown.auto' : 'shutdown.auto_skipped',
                     { detail: `${auto ? 'reason=low_battery_docked' : getSetting('maintenanceMode') ? 'reason=maintenance' : 'setting=off'} ${batteryDetail()}` });
                 sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.SAY_TIRED}`);
                 if (auto) {
+                    const before = state.pipelineState;
+                    const pressed = beginProcedure(offId);   // any emergency press from now on
                     await new Promise(r => setTimeout(r, 15000));
-                    robotPowerOffClick(ws, state, false, attemptId);
+                    // Review defect 9: the 15 s are long. An emergency, maintenance mode or the switch turned off,
+                    // or another state (Pausa, Avvia, Spegni) in the meantime: no power-off.
+                    await loadSettings();
+                    const why = stale() || pressed() ? 'emergency' : !getSetting('autoShutdownOnDock') ? (getSetting('maintenanceMode') ? 'maintenance' : 'setting_off')
+                        : state.pipelineState !== before ? `state_${state.pipelineState}` : '';
+                    if (why) {
+                        logStartupEvent(offId, 'shutdown.auto_skipped', { detail: `reason=${why} after_wait` });
+                    } else {
+                        // robotPowerOffClick ends in INIT: no DOCKED written over it.
+                        await robotPowerOffClick(ws, state, false, offId);
+                        return true;
+                    }
                 }
             }   
             //await new Promise(r => setTimeout(r, 60000));   // 1 minute
