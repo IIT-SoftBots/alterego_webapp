@@ -435,20 +435,21 @@ export function tourAutostartSkip(enabled, setting, state, tourStatus, needCharg
 
 // Never throws (it runs detached). It waits for the startup drive (startAutonomyTour); the wait ends on Pausa, Home,
 // Stop, a pipeline state other than WORK_MODE, or the switch turned off.
+// Returns true (tour runs), false (it failed) or null (skipped or cancelled).
 async function autoStartTour(ws, state, robotName, attemptId) {
     try {
     const st = AUTONOMY.ENABLED ? await readTourStatus(robotName) : null;
     const skip = tourAutostartSkip(AUTONOMY.ENABLED, getSetting('tourAutostart'), state, st, batteryMonitor.getNeedCharge());
     if (skip) {
         if (AUTONOMY.ENABLED) logStartupEvent(attemptId, 'tour.autostart', { outcome: 'skipped', detail: skip });
-        return false;
+        return null;
     }
     logStartupEvent(attemptId, 'tour.autostart', { outcome: 'dispatched' });
     const keepWaiting = () => !tourAutostartSkip(true, getSetting('tourAutostart'), state, null, batteryMonitor.getNeedCharge());
     const ok = await startAutonomyTour(robotName, attemptId, { keepWaiting });
     if (ok) setStartMode(ws, state, 'tour');
     logStartupEvent(attemptId, 'tour.autostart', { outcome: ok ? 'passed' : ok === null ? 'cancelled' : 'failed' });
-    return !!ok;
+    return ok === null ? null : !!ok;
     } catch (error) {
         logStartupEvent(attemptId, 'tour.autostart', { outcome: 'failed', detail: String(error && error.message).slice(0, 200) });
         return false;
@@ -857,6 +858,27 @@ async function staticProcedures(ws, robotName, attemptId) {
     return ensureSpeechReady(robotName, attemptId);
 }
 
+// The startup drive to Mostra1. The goal used to be lost: "rostopic pub -1" stays connected ~3 s, and nav2points
+// subscribes later than that. Wait (up to 120 s, on the base) until nav2points listens and move_base runs, then publish.
+const startupDriveCommand = robotName => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && for i in $(seq 120); do rostopic info /${robotName}/target_location 2>/dev/null | sed -n '/Subscribers:/,$p' | grep -q '/' && timeout 3 rostopic echo -n1 /${robotName}/move_base/status >/dev/null 2>&1 && break; sleep 1; done; rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.TARGET_LOC}'"`;
+let startupDriveSkipped = false;   // this Start left the drive to Mostra1 to the tour (7b83e8a)
+
+// P0-6 (audit 2026-12-03): since 7b83e8a a Start with the tour autostart sends no drive to Mostra1. When the tour then
+// fails to start, the robot stayed 0.5 m from the dock with no message. Now: a popup, then the old startup drive.
+// Only after a real failure (false), not after a cancel (null: Pausa, Home, Stop, switch off) or an emergency.
+async function startupDriveFallback(ws, state, robotName, attemptId, stale) {
+    if (!startupDriveSkipped || stale() || state.pipelineState != STATE.WORK_MODE) return false;
+    startupDriveSkipped = false;
+    logStartupEvent(attemptId, 'tour.fallback', { stage: 'target_location', outcome: 'dispatched' });
+    await showSyncedPopup(ws, {
+        title: 'Il tour non è partito',
+        text: `Adriano va a ${LAUNCH_COMMANDS.TARGET_LOC} senza il tour. Libera lo spazio. Dettagli: Impostazioni > Generale > Startup log.`,
+        icon: 'warning', timer: 8000, timerProgressBar: true, showConfirmButton: false, allowOutsideClick: false, allowEscapeKey: false
+    });
+    if (stale() || state.pipelineState != STATE.WORK_MODE) return false;   // Pausa, Home or emergency during the popup
+    return sendCommand(startupDriveCommand(robotName), { attemptId, stage: 'target_location' });
+}
+
 export async function standUpProcedures(ws, robotName, attemptId, { navigation = true } = {}) {
 
     // Initialize system (activates wheels and arms (activation e movement))
@@ -915,14 +937,12 @@ export async function standUpProcedures(ws, robotName, attemptId, { navigation =
     // the tour, not a separate drive before it (the tour refused its start for the whole of that drive). Same
     // conditions as tourAutostartSkip; without the autostart the robot drives to the target as before.
     const tourDrives = AUTONOMY.ENABLED && getSetting('tourAutostart') !== false && !batteryMonitor.getNeedCharge();
+    startupDriveSkipped = tourDrives;
     if (tourDrives) {
         logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'skipped', detail: 'tour_autostart' });
     } else {
         logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'dispatched' });
-        // The goal used to be lost: "rostopic pub -1" stays connected ~3 s, and nav2points subscribes later than that.
-        // Wait (up to 120 s, on the base) until nav2points listens and move_base runs, then publish.
-        const targetAccepted = await sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && for i in $(seq 120); do rostopic info /${robotName}/target_location 2>/dev/null | sed -n '/Subscribers:/,$p' | grep -q '/' && timeout 3 rostopic echo -n1 /${robotName}/move_base/status >/dev/null 2>&1 && break; sleep 1; done; rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.TARGET_LOC}'"`,
-            { attemptId, stage: 'target_location' });
+        const targetAccepted = await sendCommand(startupDriveCommand(robotName), { attemptId, stage: 'target_location' });
         if (!targetAccepted) return false;
         await new Promise(r => setTimeout(r, 4000));
     }
@@ -1159,7 +1179,8 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
     logStartupEvent(attemptId, 'startup.complete', { pipelineState: state.pipelineState });
 
     // Not awaited: Pausa and Torna in base stay usable while "start" is refused (drive to Mostra1). Only logged.
-    if (autoTour) autoStartTour(ws, state, robotName, attemptId);
+    if (autoTour) autoStartTour(ws, state, robotName, attemptId)
+        .then(ok => { if (ok === false) return startupDriveFallback(ws, state, robotName, attemptId, stale); });
     return true;
     } finally {
         showLoading(false);

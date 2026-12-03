@@ -943,6 +943,40 @@ async function testRestartSpeechOnlyInWorkMode() {
     assert.ok(has(w.log.launches, /rosnode kill .*speech2text/) && has(w.log.launches, /launch_stt/));
 }
 
+// P0-6 (audit 2026-12-03): with the tour autostart a Start sends no drive to Mostra1 (7b83e8a). When the tour then
+// fails to start, a popup and the old startup drive follow. A cancelled start (Pausa) or an emergency: no drive.
+async function testTourFailureFallsBackToStartupDrive() {
+    const NAV = [`/${R}/move_base`, `/${R}/navigation`];
+    const drive = log => log.commands.filter(c => /target_location std_msgs\/String/.test(c)).length;
+    const auto = log => log.events.filter(e => e.event === 'tour.autostart').map(e => e.outcome);
+    // No autonomy node: startAutonomyTour fails (false).
+    let w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), autonomy: true });
+    let state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, state, R, 'a'), true);
+    await waitFor(() => drive(w.log) > 0);
+    assert.deepEqual(auto(w.log), ['dispatched', 'failed']);
+    assert.ok(w.log.events.some(e => e.event === 'startup.service' && e.stage === 'target_location' && e.outcome === 'skipped'), 'Start left the drive to the tour');
+    assert.deepEqual(w.log.popups, ['Il tour non è partito'], 'operator told');
+    assert.equal(drive(w.log), 1, 'the old startup drive, once');
+    assert.ok(w.log.order.indexOf('tour.fallback') > w.log.order.lastIndexOf('tour.autostart'), 'after the failure');
+    // Emergency before the failure is known: no drive.
+    w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), autonomy: true });
+    state = { pipelineState: 0 };
+    const ws = { send() {} };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'b'), true);
+    w.wf.emergencyButtonPressed(ws, state, R);
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(drive(w.log), 0, 'emergency: no drive');
+    // Pausa during the popup: no drive.
+    w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), autonomy: true,
+        api: { showSyncedPopup: async (_ws, p) => { w.log.popups.push(p.title); if (p.title === 'Il tour non è partito') state.pipelineState = 4; return true; } } });
+    state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'c'), true);
+    await waitFor(() => w.log.popups.length > 0);
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(drive(w.log), 0, 'paused during the popup: no drive');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -952,7 +986,7 @@ const TESTS = [
     testTour, testAutonomyTour, testNavigation, testTourHome,
     testNeedChargeHome, testTourBatteryHomeFirstRead, testNeedChargeHoming, testBatteryTiredLine,
     testRelocalize, testTourAutostart, testTourWaitsForStartupDrive, testEmergencyStopsProcedures,
-    testRestartSpeechOnlyInWorkMode
+    testRestartSpeechOnlyInWorkMode, testTourFailureFallsBackToStartupDrive
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
