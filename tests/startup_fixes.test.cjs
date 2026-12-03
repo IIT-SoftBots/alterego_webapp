@@ -1953,6 +1953,44 @@ async function testAvviaWithEmergencyPressed() {
     assert.ok(w2.log.events.some(e => e.event === 'emergency.level'), 'after the power-on check: the level stops the start');
 }
 
+// Review round 5 (item 2, measured): a cancel in the first ~15 s of a Home (handshake and stops, before the drive wait)
+// was lost, and the operator's Navigazione arrival was read as the Home's arrival (docking + DOCKED at Mostra1).
+async function testHomeCancelDuringStops() {
+    const ws = { send() {} };
+    for (const how of ['navigate', 'interrupt', 'pause', 'other_page']) {
+        let t = 0, polls = 0, w, fired = false;
+        class FakeDate extends Date { static now() { return t; } }
+        const state = { pipelineState: 3, startMode: 'full' };
+        w = await loadWorkflow({ present: new Set([TTS, STT]), globals: { Date: FakeDate }, battery: { getPowerAlert: () => false },
+            onLaunch: c => { if (!fired && /handshake_cancel/.test(c)) { fired = true;
+                if (how === 'navigate') w.wf.navigateTo(ws, state, R, 'Mostra1');
+                if (how === 'interrupt') w.wf.stopNavigation(ws, state, R, 'interrupt');
+                if (how === 'pause') w.wf.pauseProcedures(ws, state, R);
+                if (how === 'other_page') state.navSeq = (state.navSeq || 0) + 1;   // a phone sent a target (shared state)
+            } },
+            api: { showSyncedPopup: (_ws, p) => { w.log.popups.push(p.title); return p.title === 'Non riesco a tornare in base' ? new Promise(() => {}) : Promise.resolve(true); },
+                targetReachedCheck: async () => { t += 2000; polls++; return polls > 2000; } } });
+        const home = w.wf.robotHomeClick(ws, state, R);
+        await Promise.race([home, new Promise(r => setTimeout(r, 4000))]);
+        await new Promise(r => setTimeout(r, 30));
+        assert.ok(fired, `${how}: fired`);
+        assert.ok(polls < 5, `${how}: no drive wait after the cancel (${polls} polls)`);
+        assert.ok(!w.log.commands.some(c => /target_location std_msgs\/String "data: '?DOCK_STATION/.test(c)), `${how}: no DockStation sent`);
+        assert.ok(!w.log.popups.includes('Non riesco a tornare in base'), `${how}: no procedure`);
+        assert.ok(!w.log.calls.includes('docking'), `${how}: no docking`);
+        w.wf.endHomeFailed(ws, state, 'test');
+    }
+    // The operator's target is reached during the Home's stops: not read as the Home's arrival.
+    let w, fired = false, navSent = false;
+    const state = { pipelineState: 3, startMode: 'full' };
+    w = await loadWorkflow({ present: new Set([TTS, STT]), battery: { getPowerAlert: () => false },
+        onLaunch: c => { if (!fired && /handshake_cancel/.test(c)) { fired = true; w.wf.navigateTo(ws, state, R, 'Mostra1'); navSent = true; } },
+        api: { targetReachedCheck: async () => navSent } });
+    assert.equal(await w.wf.robotHomeClick(ws, state, R), false);
+    assert.ok(!w.log.calls.includes('docking'), 'Mostra1 reached: no docking');
+    assert.equal(state.pipelineState, 3, 'not DOCKED at Mostra1');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1972,7 +2010,7 @@ const TESTS = [
     testAutoPowerOffNeedsFreshReading, testHomeCancelledNoRetry,
     testHomingRetryKeepsHoming, testNoAutoHomeAfterAcknowledgedFailure,
     testTourHomeRetriedAfterBusy, testHomeFailedEchoIgnored, testTourHomeRetryResetOnRestart,
-    testAvviaWithEmergencyPressed
+    testAvviaWithEmergencyPressed, testHomeCancelDuringStops
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

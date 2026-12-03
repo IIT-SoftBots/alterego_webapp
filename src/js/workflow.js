@@ -574,7 +574,7 @@ export async function navigateTo(ws, state, robotName, target, attemptId = newSt
     cancelHome();   // only a target that is sent ends a Home's wait
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }   // old tour nodes (harmless if absent)
     cancelTourStart();   // these commands send the tour "stop" (NAV_STOP): no waiting "start" after them
-    setNav(ws, state, { navTarget: target, navMode: 'going' });
+    setNav(ws, state, { navTarget: target, navMode: 'going', navSeq: nextNavSeq(state) });
     logStartupEvent(attemptId, 'nav.target', { outcome: 'dispatched', detail: target });
     return sendCommand(navCommands.go(robotName, target), { attemptId, stage: 'nav_target' });
 }
@@ -584,7 +584,7 @@ export async function stopNavigation(ws, state, robotName, mode, attemptId = new
     cancelHome();
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
     cancelTourStart();
-    setNav(ws, state, { navMode: mode });
+    setNav(ws, state, { navMode: mode, navSeq: nextNavSeq(state) });
     logStartupEvent(attemptId, 'nav.stop', { outcome: 'dispatched', detail: mode });
     return sendCommand(navCommands.stop(robotName), { attemptId, stage: 'nav_stop' });
 }
@@ -595,7 +595,8 @@ export async function relocalizeAt(ws, state, robotName, name, attemptId = newSt
     if (state.pipelineState != STATE.WORK_MODE && state.pipelineState != STATE.PAUSED) return false;
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
     cancelTourStart();
-    setNav(ws, state, { navMode: 'interrupt' });
+    cancelHome();
+    setNav(ws, state, { navMode: 'interrupt', navSeq: nextNavSeq(state) });
     logStartupEvent(attemptId, 'nav.relocalize', { outcome: 'dispatched', detail: name });
     return sendCommand(navCommands.relocalize(robotName, name), { attemptId, stage: 'nav_relocalize' });
 }
@@ -607,7 +608,8 @@ export async function unstuckNavigation(ws, state, robotName, attemptId = newSta
     if (state.pipelineState != STATE.WORK_MODE || (state.startMode && state.startMode !== 'full' && state.startMode !== 'tour')) return false;
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
     cancelTourStart();
-    setNav(ws, state, { navMode: 'going' });
+    cancelHome();
+    setNav(ws, state, { navMode: 'going', navSeq: nextNavSeq(state) });
     logStartupEvent(attemptId, 'nav.unstuck', { outcome: 'dispatched', detail: target });
     return sendCommand(navCommands.unstuck(robotName, target), { attemptId, stage: 'nav_unstuck' });
 }
@@ -1141,12 +1143,12 @@ export async function stopRobotMovement(ws, robotName){
 }
 
 // home: { attemptId, stale } from robotHomeClick (emergency guard, P0-4). Returns false when an emergency came.
-export async function goHomeProcedures(ws, robotName, sendDock = true, battery = false, { attemptId, stale = () => false, state } = {}) {
+export async function goHomeProcedures(ws, robotName, sendDock = true, battery = false, { attemptId, stale = () => false, state, home } = {}) {
 
     // No drive with the arm out (HANDSHAKE_CLEAR). After sayTiredBeforeHome the status is final: no wait.
     await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} )`, { attemptId, stage: 'home_handshake' }, true);
     if (stale()) return false;
-    if (battery && AUTONOMY.ENABLED) return batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale, state });
+    if (battery && AUTONOMY.ENABLED) return batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale, state, home });
 
     // Send Home
     await stopAutonomy(robotName, true);   // tour stop + engagement off; the node stays for the pose restore
@@ -1160,7 +1162,7 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT}`);
     await new Promise(r => setTimeout(r, 3000));
     await headStopped;
-    if (stale()) return false;   // emergency during the stops: no DockStation
+    if (stale() || homeCancelled(state, home)) return false;   // emergency or operator's cancel during the stops: no DockStation
     
     // Navigation from current position to home room
     // sendDock false: the autonomy tour already published DockStation (its own return home); never a second one.
@@ -1173,7 +1175,8 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
     await new Promise(r => setTimeout(r, 1000));
 
     // Alignment to charging station within fwdDistance distance (in meters)
-    if (!(await homeDriveEnded(ws, robotName, { attemptId, stale, state }))) return false;
+    if (homeCancelled(state, home)) return false;
+    if (!(await homeDriveEnded(ws, robotName, { attemptId, stale, state, home }))) return false;
 /*
     var approachActive = true;
     do {
@@ -1200,14 +1203,25 @@ const HOME_DRIVE_ATTEMPTS = 2;
 // an emergency: cancelHome() changes homeEpoch) or a state change ends the wait: no retry, no procedure.
 let homeEpoch = 0;
 const cancelHome = () => { homeEpoch++; };
+// Review round 5 (item 2): the Home's token is taken in robotHomeClick, right after its own cancelHome(), so a cancel
+// during its first steps (handshake, stops, ~15 s) counts too. navSeq: a counter in the shared page state that every
+// Navigazione command (target, Interrompi / Pausa, Sblocca, Sono a) raises on any page. A higher value than at the
+// Home's start means another goal was sent: its goal_reached is never read as this Home's arrival. (A counter, not
+// a goal id: an older full-state echo can only carry a lower or equal value, never a false cancel.)
+const nextNavSeq = state => (Number(state.navSeq) || 0) + 1;
+function homeCancelled(state, home) {
+    if (!home) return false;
+    return home.epoch !== homeEpoch || (home.navSeq !== undefined && state && (Number(state.navSeq) || 0) > home.navSeq);
+}
 // homing (review round 4, item 3): the low-battery drive with the autonomy node in "homing". The tour "stop" of
 // navCommands.go would end homing (tour.py), so its retry cancels move_base and sends DockStation only.
 const homingRetry = robotName => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ` +
     `timeout 5 rostopic pub -1 /${robotName}/move_base/cancel actionlib_msgs/GoalID "{}"; sleep 2; ` +
     `timeout 10 rostopic pub -1 /${robotName}/target_location std_msgs/String "data: ${LAUNCH_COMMANDS.DOCK_STATION}"`;
-async function homeDriveEnded(ws, robotName, { attemptId, stale = () => false, state, homing = false } = {}) {
-    const epoch = homeEpoch, startState = state && state.pipelineState;
-    const cancelled = () => epoch !== homeEpoch || (state && state.pipelineState !== startState);
+async function homeDriveEnded(ws, robotName, { attemptId, stale = () => false, state, homing = false, home } = {}) {
+    const startState = state && state.pipelineState;
+    const token = home || { epoch: homeEpoch };
+    const cancelled = () => homeCancelled(state, token) || (state && state.pipelineState !== startState);
     for (let attempt = 1; ; attempt++) {
         const start = Date.now();
         for (;;) {
@@ -1350,13 +1364,14 @@ async function homeFailedSpeech(ws, state, robotName, run, attemptId) {
 // (asks to pass, head straight / face while speaking) and the head stack stay until the dock drive ends; STT is off
 // (homingCommand, repeated here for the tour-HOME path). Then the same stops as the Home button, before the docking.
 // The manual Home button keeps the old order (owner's rules name the battery go-home only).
-async function batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale = () => false, state } = {}) {
+async function batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale = () => false, state, home } = {}) {
     const local = `${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && `;
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT}`);
+    if (stale() || homeCancelled(state, home)) return false;
     if (sendDock) sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`,
         { attemptId, stage: 'home_dock_station' });
     logStartupEvent(attemptId || newStartupAttemptId(), 'battery.homing_drive', { detail: `send_dock=${sendDock}` });
-    if (!(await homeDriveEnded(ws, robotName, { attemptId, stale, state, homing: true }))) return false;
+    if (!(await homeDriveEnded(ws, robotName, { attemptId, stale, state, homing: true, home }))) return false;
     await stopAutonomy(robotName);   // "stop" ends homing, then the node and the detector
     const headStopped = stopHead(robotName);
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION} /${robotName}${LAUNCH_COMMANDS.STOP_FACE_TRACKING}`);
@@ -1521,13 +1536,14 @@ export async function robotHomeClick(ws, state, robotName, { sendDock = true, ba
     }
     cancelTourStart();   // a waiting tour start sends no further "start"
     cancelHome();        // a new Home ends the wait of an older one
+    const home = { epoch: homeEpoch, navSeq: Number(state.navSeq) || 0 };
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
     homeRunning++;
     try {
     // Send Home
-    const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery, { attemptId, stale, state });
+    const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery, { attemptId, stale, state, home });
     if (fwdDistance === false || abortedByEmergency(stale, attemptId, ws, state)) return false;
 
     // Dock to charging station
