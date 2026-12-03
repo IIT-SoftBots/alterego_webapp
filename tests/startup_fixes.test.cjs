@@ -295,18 +295,20 @@ async function testBatteryAge() {
     assert.ok(m.getReadingAgeMs() >= 0 && m.getReadingAgeMs() < 1000);
 }
 
+// P0-8 (owner 2026-12-03): charging is disabled (batteries swapped by hand). Low battery at the dock: the robot still
+// says it is tired, but no automatic power-off, even with the Settings switch on. (Before P0-8 this test asserted
+// the power-off: it would now defend a component the owner disabled.)
 async function testLowBatteryShutdownLogged() {
     const { wf, log } = await loadWorkflow({ present: new Set(),
         battery: { getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
     assert.equal(await wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R), true);
-    await new Promise(r => setTimeout(r, 50));  // robotPowerOffClick is not awaited
-    const auto = log.events.find(e => e.event === 'shutdown.auto');
-    assert.ok(auto, 'shutdown.auto logged');
-    assert.match(auto.detail, /^reason=low_battery_docked level=12 age_ms=800 /);
-    assert.ok(auto.detail.length <= 160);
-    assert.ok(log.order.indexOf('shutdown.auto') < log.order.findIndex(c => /launch_say_tired$/.test(c)), 'logged before SAY_TIRED');
-    const begin = log.events.find(e => e.event === 'shutdown.begin');
-    assert.equal(begin && begin.id, auto.id, 'power-off uses the same attemptId');
+    await new Promise(r => setTimeout(r, 50));  // robotPowerOffClick was not awaited
+    const skipped = log.events.find(e => e.event === 'shutdown.auto_skipped');
+    assert.ok(skipped, 'shutdown.auto_skipped logged');
+    assert.match(skipped.detail, /^charging_disabled level=12 age_ms=800 /);
+    assert.ok(skipped.detail.length <= 160);
+    assert.ok(has(log.launches, /launch_say_tired$/), 'still says it is tired');
+    assert.ok(!log.events.some(e => e.event === 'shutdown.auto' || e.event === 'shutdown.begin'), 'no automatic power-off');
 }
 
 async function testRetryAfterFailedStart() {
@@ -1172,6 +1174,27 @@ async function testKillWaitingLaunchesShell() {
     }
 }
 
+// P0-8: no end-of-charge auto restart: need_for_charge going back to false while DOCKED starts nothing.
+async function testEndOfChargeRestartDisabled() {
+    const intervals = [];
+    const b = { timer: false, edge: false, need: false };
+    const states = [];
+    const ws = { send: m => { const d = JSON.parse(m).data; if (d && 'pipelineState' in d) states.push(d.pipelineState); } };
+    const w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', `/${R}/move_base`, `/${R}/navigation`]),
+        battery: { timerIsSet: () => b.timer, getState: () => 5, checkNeedChargeTrigger: () => { const e = b.edge; b.edge = false; return e; },
+            getNeedCharge: () => b.need, getShouldAutoRestart: () => true, checkPowerAlertTrigger: () => false, getPowerAlert: () => false },
+        globals: { setInterval: fn => { intervals.push(fn); return intervals.length; }, window: { location: { reload: () => states.push('reload') } } } });
+    const state = { pipelineState: 0 };
+    assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'a', 'static'), true);
+    assert.ok(intervals.length >= 1, 'power monitor running');
+    state.pipelineState = 5; states.length = 0;
+    b.timer = true; b.edge = true; b.need = false;   // need_for_charge true -> false while DOCKED
+    await intervals[intervals.length - 1]();
+    await new Promise(r => setTimeout(r, 50));
+    assert.ok(!states.includes(-1) && !states.includes('reload'), `no RESTART_AUTO, no reload (${states})`);
+    assert.ok(!has(w.log.commands, /^cleanup$/), 'no CLEANUP');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1183,7 +1206,8 @@ const TESTS = [
     testRelocalize, testTourAutostart, testTourWaitsForStartupDrive, testEmergencyStopsProcedures,
     testRestartSpeechOnlyInWorkMode, testTourFailureFallsBackToStartupDrive,
     testEmergencyDuringHomeAndDocking, testDockingMoveEmergency, testHomeDriveDeadline,
-    testAvviaKillsWaitingLaunches, testKillWaitingLaunchesShell, testEndChargeCleanupBeforeReload
+    testAvviaKillsWaitingLaunches, testKillWaitingLaunchesShell, testEndChargeCleanupBeforeReload,
+    testEndOfChargeRestartDisabled
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

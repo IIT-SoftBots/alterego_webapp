@@ -255,11 +255,15 @@ async function startPowerMonitor(ws, state, robotName){
                         await needChargeHome(ws, state, robotName);
                     }
 
+                    // charging disabled 2026-12-03 (owner): batteries swapped by hand; re-enable with the block below
+                    // (end-of-charge auto restart: need_for_charge back to false while DOCKED -> endChargeProcedures).
+                    /*
                     if (fsmState == STATE.DOCKED && !batteryMonitor.getNeedCharge() && batteryMonitor.getShouldAutoRestart()){
                         // Triggered when need_for_charge = false
     
                         endChargeProcedures(ws, state);
                     }
+                    */
                 }
 
                 // Always check for Emergency Button Pressed
@@ -1480,6 +1484,8 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName, { 
     // Ask for help only if is_docked = TRUE but is_charging = FALSE ?!?
     // TODO: Check is_docked condition when having automatic docking procedure ready
     if (maxLinDistance == 0.0){
+        // charging disabled 2026-12-03 (owner): batteries swapped by hand; re-enable with the is_charging wait below
+        // (it was already commented out; no webapp code waits for is_charging).
         //while (!batteryMonitor.getIsCharging()){
             await loadSettings();
             if (batteryMonitor.getBatteryLevel() < 20) {
@@ -1488,9 +1494,11 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName, { 
                 // Power Off stays available on the Spegni button. The old automatic power-off runs only with the
                 // Settings switch "Auto power-off at the dock" on (default OFF).
                 const attemptId = newStartupAttemptId();
-                const auto = getSetting('autoShutdownOnDock');
+                // charging disabled 2026-12-03 (owner): batteries swapped by hand; re-enable with
+                // const auto = getSetting('autoShutdownOnDock');   (the Settings switch "Auto power-off at the dock")
+                const auto = false;
                 logStartupEvent(attemptId, auto ? 'shutdown.auto' : 'shutdown.auto_skipped',
-                    { detail: `${auto ? 'reason=low_battery_docked' : 'setting=off'} ${batteryDetail()}` });
+                    { detail: `${auto ? 'reason=low_battery_docked' : getSetting('autoShutdownOnDock') ? 'charging_disabled' : 'setting=off'} ${batteryDetail()}` });
                 sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.SAY_TIRED}`);
                 if (auto) {
                     await new Promise(r => setTimeout(r, 15000));
