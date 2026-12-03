@@ -1499,6 +1499,31 @@ async function testOnlyKioskActs() {
     }
 }
 
+// Review defect 6: after a server restart main.js opens a new WebSocket; the monitor and the procedures must write
+// to it, not to the socket they started with.
+async function testWritesFollowTheNewSocket() {
+    const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/js/main.js'), 'utf8');
+    for (const call of ['ensurePowerMonitor', 'resumeHomeFailed', 'handleMainButtonClick', 'handleSecondButtonClick', 'restartAuto'])
+        for (const m of src.matchAll(new RegExp(`${call}\\((\\w+)`, 'g'))) assert.equal(m[1], 'liveWs', `main.js passes the live socket to ${call}`);
+    assert.ok(/getWs: \(\) => liveWs/.test(src), 'settings panel gets the live socket');
+    const api = await loadModule('api.js', {
+        './batterymonitor.js': { batteryMonitor: {} },
+        './constants.js': { NUC_BASE_IP: '', ROS_CATKIN_WS: '', ROS_HOSTNAME: '', ROS_IP: '', ROS_MASTER_URI: '', ROS_SRC_FOLDER: '', ROS_COMMANDS: {}, LAUNCH_COMMANDS: {} },
+        './utils.js': { updateBatteryGraphics() {} },
+        './startupLog.js': { logStartupEvent() {} }
+    }, { WebSocket: { OPEN: 1, CLOSED: 3 } });
+    const old = { readyState: 3, sent: [], send(m) { this.sent.push(m); } };
+    const fresh = { readyState: 1, sent: [], send(m) { this.sent.push(m); } };
+    let cur = old;
+    const live = api.liveSocket(() => cur);
+    live.send('a');
+    assert.equal(live.readyState, 3);
+    cur = fresh;   // the server restarted, main.js reconnected
+    live.send('b');
+    assert.deepEqual([old.sent, fresh.sent], [[], ['b']]);
+    assert.equal(live.readyState, 1);
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1513,7 +1538,7 @@ const TESTS = [
     testAvviaKillsWaitingLaunches, testKillWaitingLaunchesShell, testEndChargeCleanupBeforeReload,
     testEndOfChargeRestartDisabled, testPowerMonitorLevels, testApplyPowerStatus,
     testFallbackNotDuringHome, testPowerReadingAppliedOnce,
-    testLowBatteryRefusesStart, testOnlyKioskActs
+    testLowBatteryRefusesStart, testOnlyKioskActs, testWritesFollowTheNewSocket
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

@@ -484,6 +484,17 @@ export async function waitForPowerAlertTrigger(ws, needPower) {
  */
 // aborted(): true once an emergency came after the procedure started (P0-4). The emergency's CLEANUP also ends the
 // docking node; that vanish is not "move done": the move returns false with no "Fatto" popup.
+// Review defect 6: the power monitor and the long procedures (Avvia, Home) kept the WebSocket object of the moment
+// they started; after a server restart main.js opens a new socket and their writes went to the closed one.
+// This stands in for the socket and always writes to the current one (a write while none is open is dropped,
+// as a write to a closed socket was).
+export function liveSocket(getWs) {
+    return {
+        send(m) { const ws = getWs(); if (ws && ws.readyState === WebSocket.OPEN) ws.send(m); },
+        get readyState() { const ws = getWs(); return ws ? ws.readyState : WebSocket.CLOSED; }
+    };
+}
+
 export async function handleDockingMovement(ws, robotName, direction, maxLinDistance, attemptId, aborted = () => false) {
     try {
         console.log("Starting " + direction + " movement...");

@@ -6,7 +6,7 @@ import { handleSecondButtonClick } from './handlerButtonClick/handleSecondButton
 // Importa le costanti e le funzioni utilities necessarie
 import { updateUI, loadComponent, closeAdminMenu, setVolume, closeVolumeMenu } from './utils.js';
 import { initSettingsPanel, openSettingsPanel, openStatusPanel, openNavPanel } from './settingsPanel.js';
-import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, applyPowerStatus, ownPopupAgeMs } from './api.js';
+import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, applyPowerStatus, ownPopupAgeMs, liveSocket } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
 import { overrideInitRobotState, restartAuto, ensurePowerMonitor, resumeHomeFailed, isKioskPage, noteEmergencyElsewhere } from './workflow.js';
@@ -28,6 +28,7 @@ let state = {
 
 // Connessione WebSocket globale
 let ws;
+const liveWs = liveSocket(() => ws);   // review defect 6: what every procedure and monitor gets
 
 // Nome del robot nel file .bashrc
 let robotName;
@@ -72,10 +73,10 @@ function initWebSocket() {
             
             // Review defect 5: only the kiosk acts. It starts its monitor also when another screen started the robot;
             // another screen stops its own running procedure when the kiosk saw the emergency.
-            if (pageReady && [STATE.WORK_MODE, STATE.PAUSED, STATE.DOCKED].includes(state.pipelineState)) ensurePowerMonitor(ws, state, robotName);
+            if (pageReady && [STATE.WORK_MODE, STATE.PAUSED, STATE.DOCKED].includes(state.pipelineState)) ensurePowerMonitor(liveWs, state, robotName);
             if (newState.pipelineState === STATE.RECOVERY_FROM_EMERGENCY && !isKioskPage()) noteEmergencyElsewhere();
             // Another screen's drive home failed: the kiosk says the procedure (decision B, review defect 5).
-            if (newState.homeFailed && pageReady) resumeHomeFailed(ws, state, robotName, false);
+            if (newState.homeFailed && pageReady) resumeHomeFailed(liveWs, state, robotName, false);
 
             // Aggiorna l'interfaccia utente
             updateUI(state);
@@ -88,7 +89,7 @@ function initWebSocket() {
                 Swal.close();  // Chiudi popup se non più attivo
             }
             else if (state.uiState.activePopup) {
-                showSyncedPopup(ws, state.uiState.activePopup);
+                showSyncedPopup(liveWs, state.uiState.activePopup);
             }
         }
     };
@@ -158,24 +159,24 @@ async function initApp() {
     const unlockOverlay = document.getElementById('unlockOverlay');
     
     // Configura monitor per clicks e batteria
-    const monitor = new ClickMonitor(ws, logoBtn);
-    const unlockMonitor = new UnlockClickMonitor(ws, unlockOverlay);
+    const monitor = new ClickMonitor(liveWs, logoBtn);
+    const unlockMonitor = new UnlockClickMonitor(liveWs, unlockOverlay);
 
     // Get Robot Name
     robotName = "robot_adriano"; //await getRobotName();
 
     // Aggiungi event listener
-    mainBtn.addEventListener('click', () => handleMainButtonClick(ws, state, robotName));   
-    secondBtn.addEventListener('click',  () => handleSecondButtonClick(ws, state, robotName));
+    mainBtn.addEventListener('click', () => handleMainButtonClick(liveWs, state, robotName));   
+    secondBtn.addEventListener('click',  () => handleSecondButtonClick(liveWs, state, robotName));
     settingsBtn.addEventListener('click',  () => openSettingsPanel());
     document.getElementById('statusBtn').addEventListener('click', () => openStatusPanel());
     document.getElementById('navBtn').addEventListener('click', () => openNavPanel());
-    initSettingsPanel({ getWs: () => ws, state, robotName });
+    initSettingsPanel({ getWs: () => liveWs, state, robotName });
     volumeBtn.addEventListener('click',  () => setVolume());
     closeBtn.addEventListener('click',  () => clickMonitorClose(monitor, unlockMonitor));
 
     // TEST COPY: maintenance mode. Only changes the shared page state; no command goes to the robot.
-    new ClickMonitor(ws, document.getElementById('maintenanceOverlay'));   // 3 quick taps on the sign open the technical menu
+    new ClickMonitor(liveWs, document.getElementById('maintenanceOverlay'));   // 3 quick taps on the sign open the technical menu
     document.getElementById('maintenanceBtn').addEventListener('click', () => {
         const maintenance = !(state.uiState && state.uiState.maintenance);
         ws.send(JSON.stringify({ type: 'stateUpdate', data: { uiState: { maintenance } } }));
@@ -199,7 +200,7 @@ async function initApp() {
     await Promise.race([firstState, new Promise(r => setTimeout(r, 5000))]);
 
     if (state.pipelineState == STATE.RESTART_AUTO){
-        restartAuto(ws, state, robotName);
+        restartAuto(liveWs, state, robotName);
 
         state.pipelineState = STATE.INIT;
             
@@ -220,9 +221,9 @@ async function initApp() {
 
     // P0-1: after a reload nothing watched the emergency button, low battery or the tour return (the monitor
     // started only in Avvia). One monitor; it acts on the server's battery status (levels, not only changes).
-    if ([STATE.WORK_MODE, STATE.PAUSED, STATE.DOCKED].includes(state.pipelineState)) ensurePowerMonitor(ws, state, robotName);
+    if ([STATE.WORK_MODE, STATE.PAUSED, STATE.DOCKED].includes(state.pipelineState)) ensurePowerMonitor(liveWs, state, robotName);
     // Decision B: a failed drive home is resumed after a reload only while it is still the state (kiosk only).
-    resumeHomeFailed(ws, state, robotName, true);
+    resumeHomeFailed(liveWs, state, robotName, true);
     pageReady = true;
 
     // Probe the base over SSH every 2 s while in INIT; updateUI keeps Start disabled until it answers.
@@ -241,7 +242,7 @@ async function initApp() {
             sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.BATTERY_MONITOR.START}`);
             await new Promise(r => setTimeout(r, 1000));
             console.log("Start Battery Monitoring");
-            batteryMonitor.start(ws, state.pipelineState);
+            batteryMonitor.start(liveWs, state.pipelineState);
             // The readings come from the server (stateUpdate power), not from this page's own read.
         }
         await new Promise(r => setTimeout(r, 2000));
