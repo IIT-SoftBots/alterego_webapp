@@ -1529,6 +1529,23 @@ async function testLowBatteryRefusesStart() {
         assert.equal(state.isPowered, st === 5, `state ${st}: isPowered unchanged`);
         assert.ok(!sent.some(m => /isPowered/.test(m)), `state ${st}: no isPowered sent`);
     }
+    // The Settings start modes (static, balance, tour from INIT): refused before isPowered:true.
+    for (const mode of ['static', 'balance', 'tour']) {
+        const popups = [], calls = [], sent = [];
+        const handler = await loadModule('handlerButtonClick/handleMainButtonClick.js', {
+            '../api.js': { isBaseReady: async () => true, showSyncedPopup: async (_ws, p) => { popups.push(p.title); return true; } },
+            '../constants.js': { STATE: { INIT: 0, DOCKED: 5, RECOVERY_FROM_EMERGENCY: 6, WORK_MODE: 3, PAUSED: 4 } },
+            '../utils.js': { updateUI() {} },
+            '../workflow.js': { robotPowerOnClick: async () => { calls.push('start'); return null; }, pauseProcedures() {}, restartFromPauseProcedures() {},
+                endChargeProcedures() {}, startTour: async () => { calls.push('tour'); return null; },
+                lowBatteryRefusal: async () => { popups.push('Batteria scarica'); return true; } },
+            '../startupLog.js': { logStartupEvent() {}, newStartupAttemptId: () => 't' }
+        }, { document: { getElementById: () => ({ disabled: false }) } });
+        const state = { pipelineState: 0, isPowered: false };
+        await handler.handleStartMode({ send: m => sent.push(m) }, state, R, mode);
+        assert.deepEqual([popups, calls, state.isPowered], [['Batteria scarica'], [], false], `${mode}: refused before anything`);
+        assert.ok(!sent.some(m => /isPowered/.test(m)), `${mode}: no isPowered sent`);
+    }
     // restartAuto: refused before its "si sposterà indietro" popup, no isPowered:true.
     const sent = [];
     w = await loadWorkflow({ present: new Set(), battery: { timerIsSet: () => true, getNeedCharge: () => true } });

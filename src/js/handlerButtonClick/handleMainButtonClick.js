@@ -175,6 +175,8 @@ export async function handleStartMode(ws, state, robotName, mode) {
             await showSyncedPopup(ws, { title: 'ERROR', text: 'Base computer not connected', icon: 'error' });
             return false;
         }
+        // Review round 4 (item 8): a start mode is refused for low battery before isPowered is set.
+        if (!tourOnly && await lowBatteryRefusal(ws, attemptId)) return null;
         const ok = await showSyncedPopup(ws, {
             title: START_MODES[mode].title, text: START_MODES[mode].text, icon: 'warning',
             showCancelButton: true, allowOutsideClick: false, allowEscapeKey: false, confirmButtonText: 'OK'
