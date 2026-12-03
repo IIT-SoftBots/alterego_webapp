@@ -1747,6 +1747,47 @@ async function testHomingRetryKeepsHoming() {
     w.wf.endHomeFailed({ send() {} }, state, 'test');   // end the repetition so the process can exit
 }
 
+// Review round 4 (item 4): after the operator acknowledged the failed-home procedure, a reload or Pausa + Riprendi must
+// not start the automatic low-battery home again; Avvia or an emergency clears the block.
+async function testNoAutoHomeAfterAcknowledgedFailure() {
+    const ws = { send() {} };
+    const mk = async (state, need = true) => {
+        const intervals = [];
+        const w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', `/${R}/move_base`, `/${R}/navigation`]),
+            battery: { timerIsSet: () => true, getNeedCharge: () => need, getPowerAlert: () => false, checkNeedChargeTrigger: () => false, checkPowerAlertTrigger: () => false },
+            api: { showSyncedPopup: async () => true },
+            globals: { setInterval: fn => { intervals.push(fn); return intervals.length; }, clearInterval() {} } });
+        return { w, tick: async () => { await intervals[intervals.length - 1](); await new Promise(r => setTimeout(r, 30)); } };
+    };
+    const docks = w => w.log.commands.filter(c => /target_location.*DOCK_STATION/.test(c)).length;
+    // The procedure was shown and acknowledged.
+    const state = { pipelineState: 3, startMode: 'full', homeFailed: true };
+    let { w, tick } = await mk(state);
+    await w.wf.resumeHomeFailed(ws, state, R, true);   // popup resolves at once = operator tapped
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(state.homeFailed, false);
+    assert.equal(state.homeFailedAck, true, 'acknowledged: kept in the server state');
+    // Page reload: a new page, same state from the server.
+    ({ w, tick } = await mk(state));
+    w.wf.ensurePowerMonitor(ws, state, R);
+    await tick();
+    assert.equal(docks(w), 0, 'reload: no automatic low-battery home');
+    // Pausa + Riprendi.
+    await w.wf.pauseProcedures(ws, state, R);
+    await w.wf.restartFromPauseProcedures(ws, state, R);
+    await tick();
+    assert.equal(docks(w), 0, 'Pausa + Riprendi: no automatic low-battery home');
+    // Emergency clears it.
+    const st2 = { ...state };
+    await w.wf.emergencyButtonPressed(ws, st2, R);
+    assert.equal(st2.homeFailedAck, false, 'emergency clears it');
+    // Avvia (batteries swapped: need_for_charge false, else the start is refused) clears it.
+    const st3 = { pipelineState: 0, startMode: 'full', homeFailedAck: true };
+    ({ w, tick } = await mk(st3, false));
+    await w.wf.robotPowerOnClick(ws, st3, R, 'a').catch(() => {});
+    assert.equal(st3.homeFailedAck, false, 'Avvia clears it');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1764,7 +1805,7 @@ const TESTS = [
     testLowBatteryRefusesStart, testOnlyKioskActs, testWritesFollowTheNewSocket,
     testLowBatteryHomeRetriedAfterBusy, testMaintenanceMode,
     testAutoPowerOffNeedsFreshReading, testHomeCancelledNoRetry,
-    testHomingRetryKeepsHoming
+    testHomingRetryKeepsHoming, testNoAutoHomeAfterAcknowledgedFailure
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;

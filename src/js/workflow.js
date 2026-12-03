@@ -282,7 +282,10 @@ async function startPowerMonitor(ws, state, robotName){
                     needChargeHandled = true;
                     // Driving home needs navigation: not in the 'static' and 'balance' start modes.
                     const canDriveHome = state.startMode !== 'static' && state.startMode !== 'balance';
-                    if (!canDriveHome){
+                    if (state.homeFailedAck) {
+                        logStartupEvent(newStartupAttemptId(), 'battery.home_skipped', { detail: 'home_failed_acknowledged' });
+                    }
+                    else if (!canDriveHome){
                         logStartupEvent(newStartupAttemptId(), 'battery.home_skipped', { detail: `mode=${state.startMode}` });
                     }
                     else {
@@ -1245,11 +1248,21 @@ function setHomeFailed(ws, state, value) {
     ws.send(JSON.stringify({ type: 'stateUpdate', data: { homeFailed: value } }));
 }
 
+// Review round 4 (item 4): after the operator acknowledged the procedure, the robot is to be moved by hand. A reload
+// or Pausa + Riprendi must not start the automatic low-battery home again: state.homeFailedAck (kept by the
+// server in state.json) blocks it until a new start (Avvia) or an emergency clears it.
+function setHomeFailedAck(ws, state, value) {
+    if (!!state.homeFailedAck === value) return;
+    state.homeFailedAck = value;
+    ws.send(JSON.stringify({ type: 'stateUpdate', data: { homeFailedAck: value } }));
+}
+
 export function endHomeFailed(ws, state, why) {
     if (!homeFailedRun && !state.homeFailed) return false;
     const was = homeFailedRun;
     homeFailedRun = 0;
     setHomeFailed(ws, state, false);
+    if (why === 'operator') setHomeFailedAck(ws, state, true);
     logStartupEvent(newStartupAttemptId(), 'home.failed_end', { detail: why });
     if (was && why !== 'operator' && typeof Swal !== 'undefined' && Swal.isVisible()) Swal.close();
     return true;
@@ -1381,6 +1394,7 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
         return null;
     }
     const stale = beginProcedure(attemptId);
+    setHomeFailedAck(ws, state, false);   // a new start: the automatic low-battery home may run again
     setStartFailed(ws, state, false);
     setStartMode(ws, state, mode);
     await loadSettings();
@@ -1792,6 +1806,7 @@ export function noteEmergencyElsewhere() {
 
 export async function emergencyButtonPressed(ws, state, robotName) {
     cancelHome();
+    setHomeFailedAck(ws, state, false);   // the operator pressed the emergency as the procedure asks
     emergencyCount++;   // a running Start / Riprendi / Pausa stops (beginProcedure)
     endHomeFailed(ws, state, 'emergency');   // the operator proceeds: no more "Non riesco a tornare in base" (decision B)
     cancelTourStart();   // a waiting tour start sends no further "start"
