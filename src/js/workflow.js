@@ -266,7 +266,7 @@ async function startPowerMonitor(ws, state, robotName){
                         pipelineState: fsmState, detail: `need=${batteryMonitor.getNeedCharge()} ${batteryDetail()}`
                     });
                 }
-                if (fsmState == STATE.WORK_MODE && batteryMonitor.getNeedCharge() && !needChargeHandled && !homeRunning) {
+                if (fsmState == STATE.WORK_MODE && batteryMonitor.getNeedCharge() && !needChargeHandled && !homeRunning && !homeFailedRun) {
                     needChargeHandled = true;
                     // Driving home needs navigation: not in the 'static' and 'balance' start modes.
                     const canDriveHome = state.startMode !== 'static' && state.startMode !== 'balance';
@@ -1101,12 +1101,12 @@ export async function stopRobotMovement(ws, robotName){
 }
 
 // home: { attemptId, stale } from robotHomeClick (emergency guard, P0-4). Returns false when an emergency came.
-export async function goHomeProcedures(ws, robotName, sendDock = true, battery = false, { attemptId, stale = () => false } = {}) {
+export async function goHomeProcedures(ws, robotName, sendDock = true, battery = false, { attemptId, stale = () => false, state } = {}) {
 
     // No drive with the arm out (HANDSHAKE_CLEAR). After sayTiredBeforeHome the status is final: no wait.
     await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} )`, { attemptId, stage: 'home_handshake' }, true);
     if (stale()) return false;
-    if (battery && AUTONOMY.ENABLED) return batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale });
+    if (battery && AUTONOMY.ENABLED) return batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale, state });
 
     // Send Home
     await stopAutonomy(robotName, true);   // tour stop + engagement off; the node stays for the pose restore
@@ -1133,7 +1133,7 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
     await new Promise(r => setTimeout(r, 1000));
 
     // Alignment to charging station within fwdDistance distance (in meters)
-    if (!(await homeDriveEnded(ws, robotName, attemptId, stale))) return false;
+    if (!(await homeDriveEnded(ws, robotName, { attemptId, stale, state }))) return false;
 /*
     var approachActive = true;
     do {
@@ -1148,43 +1148,120 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
 }
 
 // P0-3 (audit 2026-12-03): the wait for goal_reached had no end: a drive that never arrived kept the spinner over
-// every button, and an emergency did not end it. Now: 10 min at most, and an emergency ends the wait at once.
-// On the deadline the goal is cancelled (otherwise nav2points keeps the old drive and ignores a new DockStation),
-// the spinner goes down, the operator is told, and "Torna in base" can be pressed again (state unchanged).
-// true = DockStation reached; false = emergency or deadline (logged as home.drive).
+// every button, and an emergency did not end it. Now each drive has 10 min, and an emergency ends the wait at once.
+// Owner decision B (2026-12-03), every Home path (Torna in base, low-battery home, tour-home docking): after a
+// timeout the drive is retried twice (navCommands.go: tour stop + move_base cancel, then DockStation again; 3
+// attempts). After the third the goal is cancelled, the spinner goes down and homeFailedProcedure starts.
+// true = DockStation reached; false = emergency or failure (logged as home.drive).
 const HOME_DRIVE_MS = 600000;
-async function homeDriveEnded(ws, robotName, attemptId, stale) {
-    const start = Date.now();
-    for (;;) {
-        if (stale()) {
-            logStartupEvent(attemptId, 'home.drive', { outcome: 'emergency' });
-            return false;
+const HOME_DRIVE_ATTEMPTS = 3;
+async function homeDriveEnded(ws, robotName, { attemptId, stale = () => false, state } = {}) {
+    for (let attempt = 1; ; attempt++) {
+        const start = Date.now();
+        for (;;) {
+            if (stale()) {
+                logStartupEvent(attemptId, 'home.drive', { outcome: 'emergency' });
+                return false;
+            }
+            if (await targetReachedCheck(robotName)) {
+                logStartupEvent(attemptId, 'home.drive', { outcome: 'reached', detail: `attempt ${attempt}, ${Math.round((Date.now() - start) / 1000)} s` });
+                return !stale();
+            }
+            if (Date.now() - start >= HOME_DRIVE_MS) break;
+            await new Promise(r => setTimeout(r, 2000));
         }
-        if (await targetReachedCheck(robotName)) {
-            logStartupEvent(attemptId, 'home.drive', { outcome: 'reached', detail: `${Math.round((Date.now() - start) / 1000)} s` });
-            return !stale();
-        }
-        if (Date.now() - start >= HOME_DRIVE_MS) break;
-        await new Promise(r => setTimeout(r, 2000));
+        logStartupEvent(attemptId, 'home.drive', { outcome: 'timeout', detail: `attempt ${attempt}/${HOME_DRIVE_ATTEMPTS}, ${HOME_DRIVE_MS / 1000} s` });
+        if (attempt >= HOME_DRIVE_ATTEMPTS) break;
+        sendCommand(navCommands.go(robotName, LAUNCH_COMMANDS.DOCK_STATION), { attemptId, stage: 'home_retry' });
     }
-    logStartupEvent(attemptId, 'home.drive', { outcome: 'timeout', detail: `${HOME_DRIVE_MS / 1000} s` });
     sendCommand(navCommands.stop(robotName), { attemptId, stage: 'home_cancel' });
     showLoading(false);
-    showSyncedPopup(ws, { title: 'Torna in base', text: 'Non sono riuscito a tornare in base. Riprova o chiama il tecnico.', icon: 'error' });
+    if (state) homeFailedProcedure(ws, state, robotName);   // not awaited: it lasts until the operator acts
     return false;
+}
+
+// Owner decision B: the third drive failed. A blocking popup with the procedure, and the robot says the same every
+// 20 s, until the operator proceeds: taps the popup button (here or on another screen), or presses the emergency
+// button (power_alert, or emergencyButtonPressed). state.homeFailed is kept by the server, so a reload resumes it
+// (main.js) only while that is still the state (WORK_MODE / PAUSED, no emergency); anything else clears it.
+// Speech: the same path the webapp already uses for its own lines (tiredLineCommand): ego_speech to the
+// text2speech node, then "(EOS)". The Home steps stop STT, not TTS; if text2speech is gone anyway, it is launched
+// once (LAUNCH_COMMANDS.TTS) and waited for. No prepared audio file exists on the robot, so aplay is not an option.
+export const HOME_FAILED_LINE = 'Non riesco a tornare in base. Premi il pulsante di emergenza, spegnimi e portami a mano nella mia base.';
+const HOME_FAILED_HTML = '<b>Non riesco a tornare in base.</b><ol style="text-align:left">' +
+    '<li>Premi il pulsante di emergenza.</li><li>Spegni Adriano.</li><li>Porta Adriano a mano nella posizione della base.</li></ol>';
+const HOME_FAILED_REPEAT_MS = 20000;
+let homeFailedRun = 0;      // the running procedure (0: none); a new number stops the old repetition
+let homeFailedSeq = 0;
+
+function setHomeFailed(ws, state, value) {
+    state.homeFailed = value;
+    ws.send(JSON.stringify({ type: 'stateUpdate', data: { homeFailed: value } }));
+}
+
+export function endHomeFailed(ws, state, why) {
+    if (!homeFailedRun && !state.homeFailed) return false;
+    const was = homeFailedRun;
+    homeFailedRun = 0;
+    setHomeFailed(ws, state, false);
+    logStartupEvent(newStartupAttemptId(), 'home.failed_end', { detail: why });
+    if (was && why !== 'operator' && typeof Swal !== 'undefined' && Swal.isVisible()) Swal.close();
+    return true;
+}
+
+export async function homeFailedProcedure(ws, state, robotName) {
+    const run = ++homeFailedSeq;
+    homeFailedRun = run;
+    const attemptId = newStartupAttemptId();
+    setHomeFailed(ws, state, true);
+    logStartupEvent(attemptId, 'home.failed', { pipelineState: state.pipelineState });
+    homeFailedSpeech(ws, state, robotName, run, attemptId);
+    // The popup must show: wait until no other popup is up (showSyncedPopup refuses while one is visible).
+    while (run === homeFailedRun && typeof Swal !== 'undefined' && Swal.isVisible()) {
+        Swal.close();
+        await new Promise(r => setTimeout(r, 500));
+    }
+    if (run !== homeFailedRun) return;
+    await showSyncedPopup(ws, { title: 'Non riesco a tornare in base', html: HOME_FAILED_HTML, icon: 'error',
+        allowOutsideClick: false, allowEscapeKey: false, confirmButtonText: 'Ho capito, procedo' });
+    if (run === homeFailedRun) endHomeFailed(ws, state, 'operator');
+}
+
+async function homeFailedSpeech(ws, state, robotName, run, attemptId) {
+    const r = `/${robotName}`;
+    const going = () => {
+        if (run !== homeFailedRun) return false;
+        if (batteryMonitor.getPowerAlert()) { endHomeFailed(ws, state, 'emergency'); return false; }
+        if (state.pipelineState != STATE.WORK_MODE && state.pipelineState != STATE.PAUSED) { endHomeFailed(ws, state, `state_${state.pipelineState}`); return false; }
+        return true;
+    };
+    let ttsLaunched = false;
+    while (going()) {
+        if (!(await waitForNodes([`${r}/text2speech`], 1)).ready && !ttsLaunched) {
+            ttsLaunched = true;
+            logStartupEvent(attemptId, 'home.failed_say', { outcome: 'tts_launch' });
+            sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.TTS}`, { attemptId, stage: 'home_failed_tts' });
+            await waitForNodes([`${r}/text2speech`], 30000);
+        }
+        if (!going()) break;
+        await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && timeout 5 rostopic pub -1 ${r}/ego_speech std_msgs/String "it-it|NONE|${HOME_FAILED_LINE}" >/dev/null 2>&1; ` +
+            `timeout 5 rostopic pub -1 ${r}/ego_speech std_msgs/String "it-it|NONE|(EOS)" >/dev/null 2>&1; true`, { attemptId, stage: 'home_failed_say' }, true);
+        // Checked every second: the repetition stops within 1 s of the operator or the emergency.
+        for (let waited = 0; waited < HOME_FAILED_REPEAT_MS && run === homeFailedRun; waited += 1000) await new Promise(res => setTimeout(res, 1000));
+    }
 }
 
 // Battery go-home with the autonomy node in "homing" (needChargeHome): the base leaves at once. The autonomy node
 // (asks to pass, head straight / face while speaking) and the head stack stay until the dock drive ends; STT is off
 // (homingCommand, repeated here for the tour-HOME path). Then the same stops as the Home button, before the docking.
 // The manual Home button keeps the old order (owner's rules name the battery go-home only).
-async function batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale = () => false } = {}) {
+async function batteryHomeDrive(ws, robotName, sendDock, { attemptId, stale = () => false, state } = {}) {
     const local = `${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && `;
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT}`);
     if (sendDock) sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`,
         { attemptId, stage: 'home_dock_station' });
     logStartupEvent(attemptId || newStartupAttemptId(), 'battery.homing_drive', { detail: `send_dock=${sendDock}` });
-    if (!(await homeDriveEnded(ws, robotName, attemptId, stale))) return false;
+    if (!(await homeDriveEnded(ws, robotName, { attemptId, stale, state }))) return false;
     await stopAutonomy(robotName);   // "stop" ends homing, then the node and the detector
     const headStopped = stopHead(robotName);
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION} /${robotName}${LAUNCH_COMMANDS.STOP_FACE_TRACKING}`);
@@ -1338,7 +1415,7 @@ export async function robotHomeClick(ws, state, robotName, { sendDock = true, ba
     homeRunning++;
     try {
     // Send Home
-    const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery, { attemptId, stale });
+    const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery, { attemptId, stale, state });
     if (fwdDistance === false || abortedByEmergency(stale, attemptId, ws, state)) return false;
 
     // Dock to charging station
@@ -1615,6 +1692,7 @@ export async function restartAuto(ws, state, robotName) {
 
 export async function emergencyButtonPressed(ws, state, robotName) {
     emergencyCount++;   // a running Start / Riprendi / Pausa stops (beginProcedure)
+    endHomeFailed(ws, state, 'emergency');   // the operator proceeds: no more "Non riesco a tornare in base" (decision B)
     cancelTourStart();   // a waiting tour start sends no further "start"
     // Triggered when power_alert = true
 

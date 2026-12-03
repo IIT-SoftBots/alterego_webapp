@@ -1050,51 +1050,88 @@ async function testDockingMoveEmergency() {
     assert.ok(popups.includes('Fatto'));
 }
 
-// P0-3 (audit 2026-12-03): the wait for goal_reached had no end and no emergency exit; the spinner covered every
-// button. Now: 10 min deadline (clock faked here), goal cancelled, spinner down, popup, Torna in base usable again.
+// P0-3 + owner decision B (2026-12-03): each drive home has 10 min (clock faked); after a timeout it is retried
+// twice (tour stop + move_base cancel, DockStation again); after the third: goal cancelled, spinner down, the blocking
+// procedure popup, and the robot repeats the procedure every 20 s until the operator proceeds or the emergency.
 async function testHomeDriveDeadline() {
     let t = 0;
     class FakeDate extends Date { static now() { return t; } }
-    const states = [];
-    const ws = { send: m => { const d = JSON.parse(m).data; if (d && 'pipelineState' in d) states.push(d.pipelineState); } };
+    const ws = { send() {} };
     let reached = () => false, polls = 0;
-    // Each poll takes 2 s of the fake clock; the old endless loop is let out after 1000 polls so it fails, not hangs.
-    const api = { targetReachedCheck: async () => { t += 2000; return ++polls > 1000 || reached(); } };
-    for (const autonomy of [false, true]) {
-        t = 0; polls = 0; states.length = 0;
-        const tourOut = { value: tourMsg({ state: 'IDLE', go_home: null }) };
-        const w = await loadWorkflow({ present: new Set([TTS, STT]), autonomy, tourOut, api, globals: { Date: FakeDate } });
+    // Each poll takes 2 s of the fake clock; the old endless loop is let out after 2000 polls so it fails, not hangs.
+    const api = (extra = {}) => ({ targetReachedCheck: async () => { t += 2000; return ++polls > 2000 || reached(); }, ...extra });
+    const says = w => w.log.launches.filter(c => c.includes('ego_speech') && c.includes('Non riesco a tornare in base')).length;
+    const retries = w => w.log.commands.filter(c => /move_base\/cancel.*target_location std_msgs\/String "data: .DOCK_STATION"/.test(c)).length;
+    for (const path of ['button', 'battery', 'tour']) {
+        t = 0; polls = 0;
+        let tap;
+        const tourOut = { value: tourMsg(path === 'tour' ? { state: 'HOME', reason: 'tour_go_home_battery', go_home: 'tour_go_home_battery' } : { state: 'IDLE', go_home: null }) };
+        const w = await loadWorkflow({ present: new Set([TTS, STT]), autonomy: path !== 'button', tourOut, globals: { Date: FakeDate },
+            battery: { getPowerAlert: () => false },   // the harness default is true (emergency on)
+            api: api({ showSyncedPopup: (_ws, p) => { w.log.popups.push(p.title); return p.title === 'Non riesco a tornare in base' ? new Promise(r => { tap = r; }) : Promise.resolve(true); } }) });
         const state = { pipelineState: 3, startMode: 'full' };
-        const home = autonomy ? w.wf.needChargeHome(ws, state, R) : w.wf.robotHomeClick(ws, state, R);
-        await home;
-        await waitFor(() => w.log.popups.length > 0);
-        const label = autonomy ? 'battery homing' : 'Home button';
-        assert.deepEqual(w.log.popups, ['Torna in base'], `${label}: operator told`);
-        assert.ok(!w.log.calls.includes('docking') && !states.includes(5), `${label}: no docking, no DOCKED`);
-        assert.ok(polls <= 301 + 1, `${label}: gave up after 10 min (${polls} polls of 2 s)`);
-        assert.ok(has(w.log.commands, /move_base\/cancel/), `${label}: goal cancelled`);
-        assert.ok(w.log.events.some(e => e.event === 'home.drive' && e.outcome === 'timeout'));
-        await waitFor(() => w.log.order.filter(o => /^loading:/.test(o)).pop() === 'loading:false');
-        assert.equal(w.log.order.filter(o => /^loading:/.test(o)).pop(), 'loading:false', `${label}: spinner down`);
-        assert.equal(state.pipelineState, 3, `${label}: state unchanged, Torna in base offered again`);
-        // Torna in base again: a new DockStation, and this time the robot arrives.
-        reached = () => true;
-        const docks = w.log.commands.filter(c => /target_location.*DOCK_STATION/.test(c)).length;
-        assert.equal(await w.wf.robotHomeClick(ws, state, R), true, `${label}: second press docks`);
-        assert.equal(w.log.commands.filter(c => /target_location.*DOCK_STATION/.test(c)).length, docks + 1);
-        assert.equal(state.pipelineState, 5);
-        reached = () => false;
+        if (path === 'button') await w.wf.robotHomeClick(ws, state, R);
+        else if (path === 'battery') await w.wf.needChargeHome(ws, state, R);
+        else await w.wf.checkTourHome(ws, state, R, 5000);
+        for (let i = 0; i < 2000 && !tap; i++) await new Promise(r => setTimeout(r, 5));   // 3 x 300 polls, not awaited on these paths
+        assert.deepEqual(w.log.popups, ['Non riesco a tornare in base'], `${path}: the procedure popup`);
+        assert.equal(retries(w), 2, `${path}: retried twice (3 attempts)`);
+        assert.ok(polls >= 3 * 300 && polls <= 3 * 302, `${path}: 3 x 10 min (${polls} polls of 2 s)`);
+        assert.deepEqual(w.log.events.filter(e => e.event === 'home.drive').map(e => e.outcome), ['timeout', 'timeout', 'timeout']);
+        assert.ok(w.log.commands.slice(-3).some(c => /move_base\/cancel/.test(c) && !/target_location/.test(c)), `${path}: goal cancelled at the end`);
+        assert.ok(!w.log.calls.includes('docking'), `${path}: no docking`);
+        assert.equal(w.log.order.filter(o => /^loading:/.test(o)).pop(), 'loading:false', `${path}: spinner down`);
+        assert.equal(state.homeFailed, true, `${path}: kept in the server state (a reload resumes it)`);
+        await waitFor(() => says(w) >= 2);
+        assert.ok(says(w) >= 2, `${path}: the robot repeats the procedure`);
+        assert.ok(w.log.launches.filter(c => c.includes('ego_speech')).every(c => !c.includes("'")), 'no single quote');
+        tap(true);   // the operator proceeds
+        await new Promise(r => setTimeout(r, 30));
+        const n = says(w);
+        await new Promise(r => setTimeout(r, 50));
+        assert.equal(says(w), n, `${path}: the repetition stops when the operator taps`);
+        assert.equal(state.homeFailed, false);
+        assert.equal(state.pipelineState, 3);
     }
-    // Emergency during the drive: the wait ends at once, no timeout popup, no docking.
+    // The emergency ends it (popup closed by the press, repetition stops); the TTS node down: launched once.
     t = 0; polls = 0;
     let w;
+    const present = new Set([STT]);
     const state = { pipelineState: 3, startMode: 'full' };
+    w = await loadWorkflow({ present, globals: { Date: FakeDate }, onLaunch: relaunching(present), battery: { getPowerAlert: () => false },
+        api: api({ showSyncedPopup: (_ws, p) => { w.log.popups.push(p.title); return p.title === 'Non riesco a tornare in base' ? new Promise(() => {}) : Promise.resolve(true); } }) });
+    await w.wf.robotHomeClick(ws, state, R);
+    await waitFor(() => says(w) >= 1);
+    assert.equal(w.log.launches.filter(c => /launch_tts/.test(c)).length, 1, 'TTS down: launched once for the message');
+    await w.wf.emergencyButtonPressed(ws, state, R);
+    await new Promise(r => setTimeout(r, 30));
+    const n = says(w);
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(says(w), n, 'the repetition stops on the emergency');
+    assert.equal(state.homeFailed, false);
+    // power_alert seen by the repetition itself (no monitor on this page): stops too.
+    t = 0; polls = 0;
+    const b = { alert: false };
+    const st2 = { pipelineState: 3, startMode: 'full' };
+    w = await loadWorkflow({ present: new Set([TTS, STT]), globals: { Date: FakeDate }, battery: { getPowerAlert: () => b.alert },
+        api: api({ showSyncedPopup: (_ws, p) => { w.log.popups.push(p.title); return p.title === 'Non riesco a tornare in base' ? new Promise(() => {}) : Promise.resolve(true); } }) });
+    await w.wf.robotHomeClick(ws, st2, R);
+    await waitFor(() => says(w) >= 1);
+    b.alert = true;
+    await new Promise(r => setTimeout(r, 30));
+    const n2 = says(w);
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(says(w), n2, 'power_alert stops the repetition');
+    assert.equal(st2.homeFailed, false);
+    // Emergency during the drive: the wait ends at once, no procedure, no docking.
+    t = 0; polls = 0;
+    const st3 = { pipelineState: 3, startMode: 'full' };
     w = await loadWorkflow({ present: new Set(), globals: { Date: FakeDate },
-        api: { targetReachedCheck: async () => { t += 2000; if (++polls === 3) await w.wf.emergencyButtonPressed(ws, state, R); return polls > 1000; } } });
-    assert.equal(await w.wf.robotHomeClick(ws, state, R), false);
+        api: { targetReachedCheck: async () => { t += 2000; if (++polls === 3) await w.wf.emergencyButtonPressed(ws, st3, R); return polls > 2000; } } });
+    assert.equal(await w.wf.robotHomeClick(ws, st3, R), false);
     assert.ok(polls <= 4, `emergency ends the wait (${polls} polls)`);
-    assert.ok(!w.log.popups.includes('Torna in base') && !w.log.calls.includes('docking'));
-    assert.equal(state.pipelineState, 6);
+    assert.ok(!w.log.popups.includes('Non riesco a tornare in base') && !w.log.calls.includes('docking'));
+    assert.equal(st3.pipelineState, 6);
 }
 
 // P0-5 (audit 2026-12-03): Avvia first ends the launches still waiting for a master, on the base and the vision PC,

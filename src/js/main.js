@@ -9,7 +9,7 @@ import { initSettingsPanel, openSettingsPanel, openStatusPanel, openNavPanel } f
 import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, applyPowerStatus, ownPopupAgeMs } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
-import { overrideInitRobotState, restartAuto, ensurePowerMonitor } from './workflow.js';
+import { overrideInitRobotState, restartAuto, ensurePowerMonitor, homeFailedProcedure, endHomeFailed } from './workflow.js';
 import { initActivity } from './activity.js';
 import { initNavigation } from './navigation.js';
 import { initTroubleshoot } from './troubleshoot.js';   // TEST COPY
@@ -213,6 +213,11 @@ async function initApp() {
     // P0-1: after a reload nothing watched the emergency button, low battery or the tour return (the monitor
     // started only in Avvia). One monitor; it acts on the server's battery status (levels, not only changes).
     if ([STATE.WORK_MODE, STATE.PAUSED, STATE.DOCKED].includes(state.pipelineState)) ensurePowerMonitor(ws, state, robotName);
+    // Decision B: a failed drive home is resumed after a reload only while it is still the state.
+    if (state.homeFailed) {
+        if ([STATE.WORK_MODE, STATE.PAUSED].includes(state.pipelineState) && !batteryMonitor.getPowerAlert()) homeFailedProcedure(ws, state, robotName);
+        else endHomeFailed(ws, state, `reload_state_${state.pipelineState}`);
+    }
 
     // Probe the base over SSH every 2 s while in INIT; updateUI keeps Start disabled until it answers.
     let batteryStarted = false;
