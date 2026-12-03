@@ -359,7 +359,13 @@ export async function initializeIMU(ws, robotName, attemptId) {
 // this page's own SSH read every 2 s, which stopped for good after 3 failed reads.
 // ponytail: 'server' stands in for the old interval handle: timerIsSet() still means "a reading has arrived".
 const MAX_FAILED_READINGS = 3;
+let lastReadAt = null;
 export function applyPowerStatus(power, robotName) {
+    // Every full state broadcast carries the latest reading again: apply each reading once.
+    if (power && power.readAt) {
+        if (power.readAt === lastReadAt) return false;
+        lastReadAt = power.readAt;
+    }
     if (!power || !power.ok) {
         batteryMonitor.updateErrorCounter();
         if (batteryMonitor.getErrorCounter() >= MAX_FAILED_READINGS) {

@@ -413,6 +413,11 @@ async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => tru
     const r = `/${robotName}`;
     stopTour(robotName);   // the two tours must never run together
     const node = await waitForNodes([AUTONOMY.NODE], 180000);   // its launch waits up to 120 s for its inputs
+    // A stop during that wait (Home, Navigazione, Pausa, battery) is a cancel, not a failure (no fallback, no popup).
+    if (epoch !== tourStartEpoch || !keepWaiting()) {
+        logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_node', outcome: 'cancelled' });
+        return null;
+    }
     logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_node', outcome: node.ready ? 'passed' : 'failed' });
     if (!node.ready) return false;
     const topic = `${r}${AUTONOMY.TOUR_TOPIC}`;
@@ -933,7 +938,8 @@ let startupDriveSkipped = false;   // this Start left the drive to Mostra1 to th
 // fails to start, the robot stayed 0.5 m from the dock with no message. Now: a popup, then the old startup drive.
 // Only after a real failure (false), not after a cancel (null: Pausa, Home, Stop, switch off) or an emergency.
 async function startupDriveFallback(ws, state, robotName, attemptId, stale) {
-    if (!startupDriveSkipped || stale() || state.pipelineState != STATE.WORK_MODE) return false;
+    const blocked = () => stale() || state.pipelineState != STATE.WORK_MODE || homeRunning || batteryMonitor.getNeedCharge();
+    if (!startupDriveSkipped || blocked()) return false;
     startupDriveSkipped = false;
     logStartupEvent(attemptId, 'tour.fallback', { stage: 'target_location', outcome: 'dispatched' });
     await showSyncedPopup(ws, {
@@ -941,7 +947,7 @@ async function startupDriveFallback(ws, state, robotName, attemptId, stale) {
         text: `Adriano va a ${LAUNCH_COMMANDS.TARGET_LOC} senza il tour. Libera lo spazio. Dettagli: Impostazioni > Generale > Startup log.`,
         icon: 'warning', timer: 8000, timerProgressBar: true, showConfirmButton: false, allowOutsideClick: false, allowEscapeKey: false
     });
-    if (stale() || state.pipelineState != STATE.WORK_MODE) return false;   // Pausa, Home or emergency during the popup
+    if (blocked()) return false;   // Pausa, Home, low battery or emergency during the popup
     return sendCommand(startupDriveCommand(robotName), { attemptId, stage: 'target_location' });
 }
 

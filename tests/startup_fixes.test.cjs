@@ -1293,6 +1293,52 @@ async function testApplyPowerStatus() {
     assert.ok(sent.some(c => /restart_battery/.test(c)), 'stuck level: the page restarts the battery script as before');
 }
 
+// P0-6 follow-up: while the tour start still waits for the autonomy node (up to 180 s), Torna in base, a Navigazione
+// target or need_for_charge must cancel it: no "tour failed" fallback drive to Mostra1 in the middle of a Home.
+async function testFallbackNotDuringHome() {
+    const NAV = [`/${R}/move_base`, `/${R}/navigation`];
+    const drive = log => log.commands.filter(c => /target_location std_msgs\/String "data: '.TARGET_LOC'"/.test(c)).length;
+    for (const how of ['home', 'need_charge']) {
+        let release, arrive, b = { need: false }, w;
+        w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), autonomy: true,
+            battery: { getNeedCharge: () => b.need },
+            api: { targetReachedCheck: () => new Promise(r => { arrive = r; }),   // the Home drive is still under way
+                waitForNodes: async (nodes) => {
+                if (nodes.includes('/adriano_autonomy')) { await new Promise(r => { release = r; }); return { ready: false, missing: nodes }; }
+                return { ready: true, missing: [] }; } } });
+        const state = { pipelineState: 0 };
+        const ws = { send() {} };
+        assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'a'), true);
+        await waitFor(() => !!release);
+        let home;
+        if (how === 'home') home = w.wf.robotHomeClick(ws, state, R);
+        else b.need = true;
+        await new Promise(r => setTimeout(r, 20));
+        release();   // the node never came: the wait ends with "not ready"
+        await new Promise(r => setTimeout(r, 50));
+        assert.equal(drive(w.log), 0, `${how}: no fallback drive to Mostra1`);
+        assert.ok(!w.log.popups.includes('Il tour non è partito'), `${how}: no "tour did not start" popup`);
+        if (home) { await waitFor(() => !!arrive); arrive(true); await home; }
+    }
+}
+
+// P0-1 follow-up: the server re-sends the same power reading inside every full state broadcast; one reading is applied once.
+async function testPowerReadingAppliedOnce() {
+    const { BatteryMonitor } = await loadModule('batterymonitor.js', {}, { clearInterval() {} });
+    const bm = new BatteryMonitor();
+    const api = await loadModule('api.js', {
+        './batterymonitor.js': { batteryMonitor: bm },
+        './constants.js': { NUC_BASE_IP: '', ROS_CATKIN_WS: '', ROS_HOSTNAME: '', ROS_IP: '', ROS_MASTER_URI: '', ROS_SRC_FOLDER: '',
+            ROS_COMMANDS: { SETUP: 'base' }, LAUNCH_COMMANDS: { BATTERY_MONITOR: { RESTART: 'restart_battery' } } },
+        './utils.js': { updateBatteryGraphics() {} },
+        './startupLog.js': { logStartupEvent() {} }
+    }, { fetch: async () => ({ ok: true }), clearInterval() {} });
+    api.applyPowerStatus({ ok: true, level: 40, needForCharge: false, powerAlert: false, isCharging: false, isDocked: false, readAt: 't1' }, R);
+    const bad = { ok: false, error: 'ETIMEDOUT', readAt: 't2' };
+    for (let i = 0; i < 3; i++) api.applyPowerStatus(bad, R);
+    assert.equal(bm.timerIsSet(), true, 'one failed reading sent 3 times counts once');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1305,7 +1351,8 @@ const TESTS = [
     testRestartSpeechOnlyInWorkMode, testTourFailureFallsBackToStartupDrive,
     testEmergencyDuringHomeAndDocking, testDockingMoveEmergency, testHomeDriveDeadline,
     testAvviaKillsWaitingLaunches, testKillWaitingLaunchesShell, testEndChargeCleanupBeforeReload,
-    testEndOfChargeRestartDisabled, testPowerMonitorLevels, testApplyPowerStatus
+    testEndOfChargeRestartDisabled, testPowerMonitorLevels, testApplyPowerStatus,
+    testFallbackNotDuringHome, testPowerReadingAppliedOnce
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
