@@ -851,7 +851,8 @@ export function stopTour(robotName) {
 // Start Tour: full start first when the robot is off, otherwise only the tour nodes.
 export async function startTour(ws, state, robotName, attemptId = newStartupAttemptId()) {
     if (state.pipelineState != STATE.WORK_MODE) {
-        if (!(await robotPowerOnClick(ws, state, robotName, attemptId, 'full', false))) return false;   // its tour start is below
+        const on = await robotPowerOnClick(ws, state, robotName, attemptId, 'full', false);   // its tour start is below
+        if (!on) return on;   // null: refused for low battery (popup already shown)
     }
     showLoading(true);
     try {
@@ -1012,10 +1013,6 @@ export async function standUpProcedures(ws, robotName, attemptId, { navigation =
     startupDriveSkipped = tourDrives;
     if (tourDrives) {
         logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'skipped', detail: 'tour_autostart' });
-    } else if (batteryMonitor.getNeedCharge()) {
-        // P0-2: need_for_charge already true -> the low-battery home runs as soon as WORK_MODE begins. No drive to
-        // Mostra1 first: nav2points would finish it before the DockStation, and its goal_reached would read as "at the dock".
-        logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'skipped', detail: 'need_charge' });
     } else {
         logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'dispatched' });
         const targetAccepted = await sendCommand(startupDriveCommand(robotName), { attemptId, stage: 'target_location' });
@@ -1235,6 +1232,16 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
     mode = retryStandUp ? (state.startMode || 'full') : (mode || 'full');
     logStartupEvent(attemptId, 'startup.begin', { pipelineState: state.pipelineState, isPowered: state.isPowered,
         detail: `mode=${mode}` + (retryStandUp ? ' retry_from=stand_up' : '') });
+    // Owner 2026-12-03 (decision A): low battery at Avvia -> no start at all (no roscore, no launch). The batteries
+    // are swapped by hand. Only on a real reading (timerIsSet); without one the start waits for it as before.
+    // Returns null (not false): the button handlers then show no "start not completed" popup on top.
+    if (batteryMonitor.timerIsSet() && batteryMonitor.getNeedCharge()) {
+        logStartupEvent(attemptId, 'startup.refused', { stage: 'battery', detail: batteryDetail() });
+        state.isPowered = false;
+        ws.send(JSON.stringify({ type: 'stateUpdate', data: { isPowered: false } }));
+        await showSyncedPopup(ws, { title: 'Batteria scarica', text: 'Batteria scarica: cambiare la batteria prima di avviare Adriano.', icon: 'warning' });
+        return null;
+    }
     const stale = beginProcedure(attemptId);
     setStartFailed(ws, state, false);
     setStartMode(ws, state, mode);

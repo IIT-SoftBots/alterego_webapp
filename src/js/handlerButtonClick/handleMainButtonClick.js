@@ -111,7 +111,7 @@ export async function handleMainButtonClick(ws, state, robotName) {
                 logStartupEvent(attemptId, 'button.start_settled', {
                     outcome: started ? 'success' : 'failed', pipelineState: state.pipelineState
                 });
-                if (!started) {
+                if (started === false) {   // null: refused for low battery, its own popup was shown
                     await showSyncedPopup(ws, {
                         title: 'Avvio non completato',
                         text: 'Adriano non ha finito di accendersi. Tienilo sostenuto e segui la procedura di recupero assistita.',
@@ -184,7 +184,7 @@ export async function handleStartMode(ws, state, robotName, mode) {
         }
         const started = mode === 'tour' ? await startTour(ws, state, robotName, attemptId)
             : await robotPowerOnClick(ws, state, robotName, attemptId, mode);
-        if (!started) {
+        if (started === false) {   // null: refused for low battery, its own popup was shown
             await showSyncedPopup(ws, { title: 'Startup incomplete', text: `${START_MODES[mode].title} did not finish. See Settings > Generale > Startup log.`, icon: 'error' });
         }
         return started;

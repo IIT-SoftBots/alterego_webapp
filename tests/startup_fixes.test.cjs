@@ -1211,16 +1211,17 @@ async function testPowerMonitorLevels() {
     const tick = async (m) => { await m.intervals[m.intervals.length - 1](); await new Promise(r => setTimeout(r, 30)); };
     const ws = { send() {} };
 
-    // 1. Start while need_for_charge is already true (no change ever seen): home once WORK_MODE begins.
-    let b = { timer: true, need: true, alert: false };
+    // 1. need_for_charge turns true in WORK_MODE with no change ever seen by the monitor: home, once.
+    //    (A Start with need_for_charge already true is refused: owner decision A, testLowBatteryRefusesStart.)
+    let b = { timer: true, need: false, alert: false };
     let m = mk(b);
     let w = await loadWorkflow(m.opts);
     let state = { pipelineState: 0 };
     assert.equal(await w.wf.robotPowerOnClick(ws, state, R, 'a'), true);
     assert.equal(state.pipelineState, 3);
+    b.need = true;
     await tick(m);
     assert.equal(docks(w), 1, 'low-battery home at WORK_MODE (level, not change)');
-    assert.ok(!has(w.log.commands, /target_location std_msgs\/String "data: '.TARGET_LOC'"/), 'no drive to Mostra1 first');
     await tick(m); await tick(m);
     assert.equal(docks(w), 1, 'once');
 
@@ -1339,6 +1340,40 @@ async function testPowerReadingAppliedOnce() {
     assert.equal(bm.timerIsSet(), true, 'one failed reading sent 3 times counts once');
 }
 
+// Owner decision A (2026-12-03): need_for_charge true at Avvia -> refused, nothing started, one popup only.
+async function testLowBatteryRefusesStart() {
+    const NAV = [`/${R}/move_base`, `/${R}/navigation`];
+    for (const mode of ['full', 'static', 'balance']) {
+        const w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), battery: { timerIsSet: () => true, getNeedCharge: () => true } });
+        const sent = [];
+        const state = { pipelineState: 0, isPowered: true };
+        const r = await w.wf.robotPowerOnClick({ send: m => sent.push(JSON.parse(m)) }, state, R, 'a', mode);
+        assert.equal(w.log.commands.length + w.log.launches.length, 0, `${mode}: nothing started (no roscore, no launch)`);
+        assert.equal(r, null, `${mode}: refused (null)`);
+        assert.deepEqual(w.log.popups, ['Batteria scarica']);
+        assert.equal(state.pipelineState, 0);
+        assert.equal(state.isPowered, false);
+        assert.ok(w.log.events.some(e => e.event === 'startup.refused' && e.stage === 'battery'));
+    }
+    // Start Tour from Settings: refused the same way.
+    let w = await loadWorkflow({ present: new Set(), battery: { timerIsSet: () => true, getNeedCharge: () => true } });
+    assert.equal(await w.wf.startTour({ send() {} }, { pipelineState: 0 }, R, 'b'), null);
+    // No reading yet: the start runs as before (it waits for the reading later).
+    w = await loadWorkflow({ present: new Set([TTS, STT, '/rosout', ...NAV]), battery: { timerIsSet: () => false, getNeedCharge: () => true } });
+    assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'c'), true);
+    // The Avvia button shows no "Avvio non completato" on top of the battery popup.
+    const popups = [];
+    const handler = await loadModule('handlerButtonClick/handleMainButtonClick.js', {
+        '../api.js': { isBaseReady: async () => true, showSyncedPopup: async (_ws, p) => { popups.push(p.title); return true; } },
+        '../constants.js': { STATE: { INIT: 0, DOCKED: 5, RECOVERY_FROM_EMERGENCY: 6, WORK_MODE: 3, PAUSED: 4 } },
+        '../utils.js': { updateUI() {} },
+        '../workflow.js': { robotPowerOnClick: async () => null, pauseProcedures() {}, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {} },
+        '../startupLog.js': { logStartupEvent() {}, newStartupAttemptId: () => 't' }
+    }, { document: { getElementById: () => ({ disabled: false }) } });
+    await handler.handleMainButtonClick({ send() {} }, { pipelineState: 0 }, R);
+    assert.deepEqual(popups, ['Accendi Adriano'], 'only the confirmation, no "Avvio non completato"');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -1352,7 +1387,8 @@ const TESTS = [
     testEmergencyDuringHomeAndDocking, testDockingMoveEmergency, testHomeDriveDeadline,
     testAvviaKillsWaitingLaunches, testKillWaitingLaunchesShell, testEndChargeCleanupBeforeReload,
     testEndOfChargeRestartDisabled, testPowerMonitorLevels, testApplyPowerStatus,
-    testFallbackNotDuringHome, testPowerReadingAppliedOnce
+    testFallbackNotDuringHome, testPowerReadingAppliedOnce,
+    testLowBatteryRefusesStart
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
