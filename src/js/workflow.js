@@ -1822,6 +1822,11 @@ export async function endChargeProcedures(ws, state) {
     return true;
 }
 
+export function setPoweredOff(ws, state) {
+    state.isPowered = false;
+    ws.send(JSON.stringify({ type: 'stateUpdate', data: { isPowered: false } }));
+}
+
 export async function restartAuto(ws, state, robotName) {
     if (await lowBatteryRefusal(ws)) return;   // review round 4, item 8: no "si sposterà indietro", no isPowered
 
@@ -1838,7 +1843,8 @@ export async function restartAuto(ws, state, robotName) {
         showConfirmButton: false
     });
     
-    robotPowerOnClick(ws, state, robotName);   //Restart
+    // Review round 5 (item 5): refused inside (need_for_charge came during the 10 s popup) -> isPowered back to false.
+    robotPowerOnClick(ws, state, robotName).then(r => { if (r === null) setPoweredOff(ws, state); });   //Restart
     state.isPowered = true;
 
     // Notify new state

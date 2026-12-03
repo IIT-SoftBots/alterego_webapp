@@ -1,7 +1,7 @@
 import { isBaseReady, showSyncedPopup} from '../api.js';
 import { STATE } from '../constants.js';
 import { updateUI } from '../utils.js';
-import { robotPowerOnClick, pauseProcedures, restartFromPauseProcedures, endChargeProcedures, startTour, lowBatteryRefusal } from '../workflow.js';
+import { robotPowerOnClick, pauseProcedures, restartFromPauseProcedures, endChargeProcedures, startTour, lowBatteryRefusal, setPoweredOff } from '../workflow.js';
 import { logStartupEvent, newStartupAttemptId } from '../startupLog.js';
 
 let mainButtonBusy = false;
@@ -114,6 +114,7 @@ export async function handleMainButtonClick(ws, state, robotName) {
                 logStartupEvent(attemptId, 'button.start_settled', {
                     outcome: started ? 'success' : 'failed', pipelineState: state.pipelineState
                 });
+                if (started === null) setPoweredOff(ws, state);   // refused inside (review round 5, item 5)
                 if (started === false) {   // null: refused for low battery, its own popup was shown
                     await showSyncedPopup(ws, {
                         title: 'Avvio non completato',
@@ -189,6 +190,7 @@ export async function handleStartMode(ws, state, robotName, mode) {
         }
         const started = mode === 'tour' ? await startTour(ws, state, robotName, attemptId)
             : await robotPowerOnClick(ws, state, robotName, attemptId, mode);
+        if (started === null && !tourOnly) setPoweredOff(ws, state);   // refused inside (review round 5, item 5)
         if (started === false) {   // null: refused for low battery, its own popup was shown
             await showSyncedPopup(ws, { title: 'Startup incomplete', text: `${START_MODES[mode].title} did not finish. See Settings > Generale > Startup log.`, icon: 'error' });
         }

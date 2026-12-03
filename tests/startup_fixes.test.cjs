@@ -281,7 +281,7 @@ async function testStartWaitsForBase() {
         '../constants.js': { STATE: { INIT: 0, DOCKED: 1, RECOVERY_FROM_EMERGENCY: 2, WORK_MODE: 3, PAUSED: 4 } },
         '../utils.js': { updateUI() {} },
         '../workflow.js': { robotPowerOnClick: async () => { starts++; return true; },
-            pauseProcedures() {}, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {}, lowBatteryRefusal: async () => false },
+            pauseProcedures() {}, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {}, lowBatteryRefusal: async () => false, setPoweredOff(_ws, st) { st.isPowered = false; } },
         '../startupLog.js': { logStartupEvent() {}, newStartupAttemptId: () => 't' }
     }, { document: { getElementById: () => ({ disabled: false }) } });
     await handler.handleMainButtonClick({ send() {} }, state, R);
@@ -1521,7 +1521,7 @@ async function testLowBatteryRefusesStart() {
             '../utils.js': { updateUI() {} },
             '../workflow.js': { robotPowerOnClick: async () => { calls.push('start'); return null; }, pauseProcedures() {}, restartFromPauseProcedures() {},
                 endChargeProcedures() { calls.push('endCharge'); }, startTour() {},
-                lowBatteryRefusal: async () => { popups.push('Batteria scarica'); return true; } },
+                lowBatteryRefusal: async () => { popups.push('Batteria scarica'); return true; }, setPoweredOff(_ws, st) { st.isPowered = false; } },
             '../startupLog.js': { logStartupEvent() {}, newStartupAttemptId: () => 't' }
         }, { document: { getElementById: () => ({ disabled: false }) } });
         const state = { pipelineState: st, isPowered: st === 5 };
@@ -1540,7 +1540,7 @@ async function testLowBatteryRefusesStart() {
             '../utils.js': { updateUI() {} },
             '../workflow.js': { robotPowerOnClick: async () => { calls.push('start'); return null; }, pauseProcedures() {}, restartFromPauseProcedures() {},
                 endChargeProcedures() {}, startTour: async () => { calls.push('tour'); return null; },
-                lowBatteryRefusal: async () => { popups.push('Batteria scarica'); return true; } },
+                lowBatteryRefusal: async () => { popups.push('Batteria scarica'); return true; }, setPoweredOff(_ws, st) { st.isPowered = false; } },
             '../startupLog.js': { logStartupEvent() {}, newStartupAttemptId: () => 't' }
         }, { document: { getElementById: () => ({ disabled: false }) } });
         const state = { pipelineState: 0, isPowered: false };
@@ -2021,6 +2021,37 @@ async function testAckBlocksTourBatteryDock() {
     assert.equal(state.pipelineState, 3);
 }
 
+// Review round 5 (item 5): a start refused inside robotPowerOnClick (null) after the caller set isPowered true -> false.
+async function testRefusedStartPoweredOff() {
+    const mkHandler = async () => loadModule('handlerButtonClick/handleMainButtonClick.js', {
+        '../api.js': { isBaseReady: async () => true, showSyncedPopup: async () => true },
+        '../constants.js': { STATE: { INIT: 0, DOCKED: 5, RECOVERY_FROM_EMERGENCY: 6, WORK_MODE: 3, PAUSED: 4 } },
+        '../utils.js': { updateUI() {} },
+        '../workflow.js': { robotPowerOnClick: async () => null, pauseProcedures() {}, restartFromPauseProcedures() {}, endChargeProcedures() {},
+            startTour: async () => null, lowBatteryRefusal: async () => false,
+            setPoweredOff(ws, st) { st.isPowered = false; ws.send(JSON.stringify({ type: 'stateUpdate', data: { isPowered: false } })); } },
+        '../startupLog.js': { logStartupEvent() {}, newStartupAttemptId: () => 't' }
+    }, { document: { getElementById: () => ({ disabled: false }) } });
+    let h = await mkHandler();
+    let state = { pipelineState: 0, isPowered: false };
+    await h.handleMainButtonClick({ send() {} }, state, R);
+    assert.equal(state.isPowered, false, 'Avvia refused inside: isPowered false');
+    for (const mode of ['static', 'tour']) {
+        h = await mkHandler();
+        state = { pipelineState: 0, isPowered: false };
+        await h.handleStartMode({ send() {} }, state, R, mode);
+        assert.equal(state.isPowered, false, `${mode} refused inside: isPowered false`);
+    }
+    // restartAuto: need_for_charge comes during its 10 s popup.
+    const b = { need: false };
+    const w = await loadWorkflow({ present: new Set(), battery: { timerIsSet: () => true, getNeedCharge: () => b.need },
+        api: { showSyncedPopup: async (_ws, p) => { w.log.popups.push(p.title); if (p.title === 'Adriano riparte') b.need = true; return true; } } });
+    const rs = { pipelineState: 0, isPowered: false };
+    await w.wf.restartAuto({ send() {} }, rs, R);
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(rs.isPowered, false, 'restartAuto refused inside: isPowered false');
+}
+
 // ONLY=testA,testB runs just those (to show a new test failing on the old code without the others in the way).
 const TESTS = [
     testBothPresent, testRelaunchOnlyMissing, testStillMissingBlocksWorkMode, testResumeStaysPaused,
@@ -2041,7 +2072,7 @@ const TESTS = [
     testHomingRetryKeepsHoming, testNoAutoHomeAfterAcknowledgedFailure,
     testTourHomeRetriedAfterBusy, testHomeFailedEchoIgnored, testTourHomeRetryResetOnRestart,
     testAvviaWithEmergencyPressed, testHomeCancelDuringStops,
-    testAckBlocksTourBatteryDock
+    testAckBlocksTourBatteryDock, testRefusedStartPoweredOff
 ];
 (async () => {
     const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
