@@ -1048,6 +1048,25 @@ async function testDockingMoveEmergency() {
     api = await loadApi();
     assert.equal(await api.handleDockingMovement(ws, R, 'forward', 0, 'a', () => false), true, 'no emergency: done as before');
     assert.ok(popups.includes('Fatto'));
+    // Review defect 4: the emergency comes during the 5 s "Libera lo spazio" popup: the move is not sent.
+    const sent = [];
+    api = await loadModule('api.js', {
+        './batterymonitor.js': { batteryMonitor: {} },
+        './constants.js': { NUC_BASE_IP: '', ROS_CATKIN_WS: '', ROS_HOSTNAME: '', ROS_IP: '', ROS_MASTER_URI: '', ROS_SRC_FOLDER: '',
+            ROS_COMMANDS: { SETUP: 'base' }, LAUNCH_COMMANDS: { DOCKING: 'docking_launch' } },
+        './utils.js': { updateBatteryGraphics() {} },
+        './startupLog.js': { logStartupEvent() {} }
+    }, {
+        setTimeout: fn => setTimeout(fn, 0), WebSocket: { OPEN: 1 },
+        Swal: { isVisible: () => false, close() {}, showLoading() {}, fire: p => { if (/si sposta/.test(p.title)) aborted = true; return Promise.resolve({ isConfirmed: true }); } },
+        fetch: async (url, o) => { sent.push(`${url} ${o && o.body}`); return { ok: true, json: async () => ({ success: true, output: '' }) }; }
+    });
+    aborted = false;
+    for (const dir of ['forward', 'backward']) {
+        aborted = false;
+        assert.equal(await api.handleDockingMovement(ws, R, dir, 0, 'a', () => aborted), false, `${dir}: emergency during the popup`);
+    }
+    assert.ok(!sent.some(x => /docking_launch/.test(x)), 'no docking launch after the emergency');
 }
 
 // P0-3 + owner decision B (2026-12-03): each drive home has 10 min (clock faked); after a timeout it is retried

@@ -512,6 +512,11 @@ export async function handleDockingMovement(ws, robotName, direction, maxLinDist
         // });
         
 
+        // Review defect 4: an emergency during the 5 s popup -> no move (also the Start's backward move).
+        if (aborted()) {
+            logStartupEvent(attemptId, 'startup.check', { stage: `docking_${direction}`, outcome: 'emergency' });
+            return false;
+        }
         // Send docking movement command
         const dockingNode = `/${robotName}/wheels/docking`;
         const accepted = await sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.DOCKING} movementDirection:="${direction}" maxLinDistance:=${maxLinDistance}`,
