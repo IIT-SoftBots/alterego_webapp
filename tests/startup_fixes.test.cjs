@@ -1731,6 +1731,13 @@ async function testAutoPowerOffNeedsFreshReading() {
     await w3.wf.dockingProcedures({ send() {} }, st2, 0.0, R);
     await new Promise(r2 => setTimeout(r2, 30));
     assert.ok(!w3.log.events.some(e => e.event === 'shutdown.begin'), 'state changed during the wait: no power-off');
+    // Review round 5 (item 4): during the 15 s the reading goes stale, the readings stop, or the level is back to 20 %+.
+    for (const [name, change] of [['stale', b => { b.stale = true; }], ['no readings', b => { b.timer = false; }], ['level 25 %', b => { b.level = 25; }]]) {
+        const b = { timer: true, stale: false, level: 15 };
+        r = await dock({ timerIsSet: () => b.timer, getStale: () => b.stale, getBatteryLevel: () => b.level }, undefined, () => change(b));
+        assert.equal(r.off, false, `${name} after the wait: no power-off`);
+        assert.match(r.skipped, /reason=no_fresh_low_reading after_wait/);
+    }
 }
 
 // Review round 4 (item 2): a Home the operator cancelled (Pausa, Navigazione go / Interrompi, Spegni) during the drive

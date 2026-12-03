@@ -1782,8 +1782,11 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName, { 
                     // Review defect 9: the 15 s are long. An emergency, maintenance mode or the switch turned off,
                     // or another state (Pausa, Avvia, Spegni) in the meantime: no power-off.
                     await loadSettings();
+                    // Review round 5 (item 4): the reading again too: still fresh and still under 20 %.
+                    const lvl = batteryMonitor.getBatteryLevel();
+                    const stillLow = batteryMonitor.timerIsSet() && !batteryMonitor.getStale() && lvl > 0 && lvl < 20;
                     const why = stale() || pressed() ? 'emergency' : !getSetting('autoShutdownOnDock') ? (getSetting('maintenanceMode') ? 'maintenance' : 'setting_off')
-                        : state.pipelineState !== before ? `state_${state.pipelineState}` : '';
+                        : state.pipelineState !== before ? `state_${state.pipelineState}` : !stillLow ? 'no_fresh_low_reading' : '';
                     if (why) {
                         logStartupEvent(offId, 'shutdown.auto_skipped', { detail: `reason=${why} after_wait` });
                     } else {
