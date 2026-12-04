@@ -581,7 +581,7 @@ async function testNeedChargeHome() {
     const ws = { send() {} };
     const state = () => ({ pipelineState: 3, startMode: 'full' });
     const dockSent = w => has(w.log.commands, /target_location.*DOCK_STATION/);
-    const tourStopSent = w => has(w.log.launches.concat(w.log.commands), /tour\/command.*stop/);
+    const tourStopSent = w => has(w.log.launches.concat(w.log.commands), /tour\/command std_msgs\/String "data: stop"/);
     // 1. Tour running: no DockStation, no tour stop, no autonomy kill; dock on the tour's HOME.
     let tourOut = { value: tourMsg({ state: 'NAVIGATING', go_home: null }) };
     let w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut });
