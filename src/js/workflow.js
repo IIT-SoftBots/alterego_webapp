@@ -22,6 +22,73 @@ function updatePipelineState(ws, state, value){
     }));
 
     batteryMonitor.updateFSMState(state.pipelineState);
+    if (value == STATE.WORK_MODE) needChargeHandled = false;   // P0-2 (minimal): Start / Riprendi: checked again
+}
+
+// P0-2 (minimal, 2026-12-04; full version in anima/webapp-controlled-20261203 47882d8): need_for_charge acted only
+// on its CHANGE. A change in PAUSED, during Start or before a page reload was used up, and on 2026-12-04 the robot
+// never went home and shut down away from the dock at 3 %. Now the LEVEL counts: in WORK_MODE, with a fresh reading
+// and need_for_charge true OR the level at or below BATTERY_ALARM.level, the low-battery home runs once per WORK_MODE.
+let needChargeHandled = false;
+const BATTERY_FRESH_MS = 30000;   // an older BatteryStatus.txt reading is not acted on
+
+// The level of a fresh reading (battery_level of BatteryStatus.txt: the base node's percent, 0 % = 21.5 V,
+// 100 % = 24.0 V), or null.
+function freshLevel() {
+    const age = batteryMonitor.getReadingAgeMs();
+    return age !== null && age <= BATTERY_FRESH_MS ? batteryMonitor.getBatteryLevel() : null;
+}
+
+// Owner 2026-12-04: below BATTERY_GUARD.level the robot drives only to targets inside this area of the map (the
+// left wall, the right pillars and the two column rows; corners in map metres, clockwise). DockStation (0.5, 0.2) is
+// just outside and always allowed; Mostra1 (3.17, -3.40) is inside.
+export const BATTERY_GUARD = { level: 40, polygon: [[-0.60, -1.05], [8.32, -1.05], [8.80, -8.00], [-0.60, -8.38]] };
+// Inside or on the edge of a convex polygon (either winding): every edge cross product has one sign.
+export function insidePolygon(p, polygon = BATTERY_GUARD.polygon) {
+    if (!p) return false;
+    const signs = new Set();
+    polygon.forEach(([x1, y1], i) => {
+        const [x2, y2] = polygon[(i + 1) % polygon.length];
+        const cross = (x2 - x1) * (p.y - y1) - (y2 - y1) * (p.x - x1);
+        if (cross) signs.add(cross > 0);
+    });
+    return signs.size <= 1;
+}
+// true = the target may be driven to now. DockStation always; no fresh reading: allowed (the file is not trusted
+// either way); a target without known coordinates is refused below the guard.
+export function navAllowedByBattery(target) {
+    const level = freshLevel();
+    if (target === 'DockStation' || level === null || level >= BATTERY_GUARD.level) return true;
+    return insidePolygon(NAVIGATION_POSES[target]);
+}
+
+// Owner 2026-12-04: at or below BATTERY_ALARM.level (fresh reading) the robot goes home (needChargeHome, also without
+// need_for_charge) and the screen shows a popup every repeat_ms. The alarm sound and the tired line come from ONE
+// speaker, the autonomy node in its homing mode (play_sound 6, it/en every 60 s); without the autonomy node the old
+// path says the tired line once (sayTiredBeforeHome). The popup stops above the level, at the webapp's DOCKED state,
+// or when the level rose `rise` points above its lowest value (real charging). is_docked and is_charging of the
+// battery file are NOT used: on 2026-12-04 both read True 1.9 m from the dock.
+export const BATTERY_ALARM = { level: 10, repeat_ms: 60000, rise: 5 };
+const alarm = { active: false, min: null, lastAt: -Infinity };
+// true = show the popup now.
+export function alarmStep(s, level, now, docked) {
+    if (level === null) return false;
+    if (level > BATTERY_ALARM.level || docked) { s.active = false; s.min = null; return false; }
+    if (!s.active) Object.assign(s, { active: true, min: level, lastAt: -Infinity });
+    s.min = Math.min(s.min, level);
+    if (level >= s.min + BATTERY_ALARM.rise || now - s.lastAt < BATTERY_ALARM.repeat_ms) return false;
+    s.lastAt = now;
+    return true;
+}
+// Review defect 5 rule: only the robot's own screen acts (a second open page would double the popup).
+export const isKioskPage = loc => !!loc && (['localhost', '127.0.0.1'].includes(loc.hostname) || loc.port === '');
+function checkBatteryAlarm(ws, state) {
+    if (!isKioskPage(typeof location === 'undefined' ? null : location)) return;
+    const level = freshLevel();
+    if (!alarmStep(alarm, level, Date.now(), state.pipelineState == STATE.DOCKED)) return;
+    logStartupEvent(newStartupAttemptId(), 'battery.alarm', { detail: batteryDetail() });
+    showSyncedPopup(ws, { title: 'Batteria quasi scarica', text: `Batteria al ${level} %. Il robot torna alla base: riportarlo alla base e metterlo in carica se non ci arriva.`,
+        icon: 'error', timer: BATTERY_ALARM.repeat_ms - 5000 });   // not awaited; closes before the next one
 }
 
 async function poweroffNUCs(ws, attemptId) {
@@ -158,7 +225,15 @@ export async function sayTiredBeforeHome(robotName) {
 // ahead (face only while it speaks). The autonomy node does that in its "homing" mode (tour command "go_home"); so
 // with a fresh tour status (the node runs) the webapp sends "go_home", stops the STT node, and keeps the autonomy and
 // head nodes until the dock drive ends (goHomeProcedures battery). No fresh status: the old path (tired line first).
+// Owner 2026-12-04: on the way home the robot does not interact: STT stopped (no answers; the homing tour makes no
+// offers), the head holds still (arbiter disarmed, face_tracking auto mode off: applyHeadMotion's switch) and the
+// idle gestures stop (set_idle_gesture false). batteryHomeDrive turns the idle gestures on again after the drive;
+// the head stack is stopped there and starts again, armed, at the next Start.
+export const HOMING_QUIET = r => `(timeout 5 rosservice call ${r}/head_attention/arbiter/enable "data: false" >/dev/null 2>&1 &) ; ` +
+    `(timeout 5 rostopic pub -1 ${r}/face_tracking/auto_mode_status std_msgs/Bool "data: false" >/dev/null 2>&1 &) ; ` +
+    `(timeout 5 rosservice call ${r}/set_idle_gesture "data: false" >/dev/null 2>&1 &) ; `;
 export const homingCommand = robotName => `${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} ); ` +
+    HOMING_QUIET(`/${robotName}`) +
     `timeout 5 rostopic pub -1 /${robotName}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: go_home" >/dev/null 2>&1; ` +
     `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT} >/dev/null 2>&1; true`;
 
@@ -190,7 +265,7 @@ export async function needChargeHome(ws, state, robotName) {
     }
 }
 
-async function startPowerMonitor(ws, state, robotName){
+export async function startPowerMonitor(ws, state, robotName){   // exported for tests
     const POLLING_INTERVAL = 1500;
 
     batteryInterval = setInterval(async () => {
@@ -212,13 +287,6 @@ async function startPowerMonitor(ws, state, robotName){
                     if (fsmState == STATE.WORK_MODE && batteryMonitor.getNeedCharge() && !canDriveHome){
                         logStartupEvent(newStartupAttemptId(), 'battery.home_skipped', { detail: `mode=${state.startMode}` });
                     }
-                    if (fsmState == STATE.WORK_MODE && batteryMonitor.getNeedCharge() && canDriveHome){
-                        // Triggered when need_for_charge = true
-
-                        // Send Home to Charge
-                        batteryMonitor.setShouldAutoRestart(true);
-                        await needChargeHome(ws, state, robotName);
-                    }
 
                     if (fsmState == STATE.DOCKED && !batteryMonitor.getNeedCharge() && batteryMonitor.getShouldAutoRestart()){
                         // Triggered when need_for_charge = false
@@ -226,6 +294,18 @@ async function startPowerMonitor(ws, state, robotName){
                         endChargeProcedures(ws, state);
                     }
                 }
+
+                // P0-2 (minimal): the level, not only its change (see needChargeHandled); also the critical level.
+                const canDrive = state.startMode !== 'static' && state.startMode !== 'balance';
+                const level = freshLevel();
+                if (fsmState == STATE.WORK_MODE && canDrive && !needChargeHandled && level !== null &&
+                        (batteryMonitor.getNeedCharge() || level <= BATTERY_ALARM.level)) {
+                    needChargeHandled = true;
+                    logStartupEvent(newStartupAttemptId(), 'battery.home_level', { detail: `need=${batteryMonitor.getNeedCharge()} ${batteryDetail()}` });
+                    batteryMonitor.setShouldAutoRestart(true);
+                    await needChargeHome(ws, state, robotName);
+                }
+                checkBatteryAlarm(ws, state);
 
                 // Always check for Emergency Button Pressed
                 if (batteryMonitor.checkPowerAlertTrigger()) {
@@ -457,6 +537,15 @@ export const navCommands = {
         `{ timeout 3 rostopic echo -n1 $R${AUTONOMY.TOUR_STATUS} 2>/dev/null | grep "^data:" | sed "s/^/TOUR /"; } & wait`
 };
 
+// Below the battery guard a target outside the polygon is refused, with a message on screen.
+function batteryGuardOk(ws, target, attemptId) {
+    if (navAllowedByBattery(target)) return true;
+    logStartupEvent(attemptId, 'nav.target', { outcome: 'refused', detail: `${target} battery_guard ${batteryDetail()}` });
+    showSyncedPopup(ws, { title: 'Batteria bassa', icon: 'warning',
+        text: `Sotto il ${BATTERY_GUARD.level} % il robot resta nella zona vicino alla base: ${target} è fuori zona.` });
+    return false;
+}
+
 function setNav(ws, state, data) {
     Object.assign(state, data);
     ws.send(JSON.stringify({ type: 'stateUpdate', data }));
@@ -466,6 +555,7 @@ function setNav(ws, state, data) {
 export async function navigateTo(ws, state, robotName, target, attemptId = newStartupAttemptId()) {
     if (!NAVIGATION_TARGETS.includes(target)) return false;   // also keeps the shell command to known words
     if (state.pipelineState != STATE.WORK_MODE || (state.startMode && state.startMode !== 'full' && state.startMode !== 'tour')) return false;
+    if (!batteryGuardOk(ws, target, attemptId)) return false;
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }   // old tour nodes (harmless if absent)
     cancelTourStart();   // these commands send the tour "stop" (NAV_STOP): no waiting "start" after them
     setNav(ws, state, { navTarget: target, navMode: 'going' });
@@ -498,6 +588,7 @@ export async function unstuckNavigation(ws, state, robotName, attemptId = newSta
     const target = state.navTarget;
     if (!NAVIGATION_TARGETS.includes(target)) return false;
     if (state.pipelineState != STATE.WORK_MODE || (state.startMode && state.startMode !== 'full' && state.startMode !== 'tour')) return false;
+    if (!batteryGuardOk(ws, target, attemptId)) return false;
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
     cancelTourStart();
     setNav(ws, state, { navMode: 'going' });
@@ -1021,6 +1112,7 @@ async function batteryHomeDrive(robotName, sendDock) {
     const headStopped = stopHead(robotName);
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION} /${robotName}${LAUNCH_COMMANDS.STOP_FACE_TRACKING}`);
     await headStopped;
+    sendLocalCommand(local + `timeout 5 rosservice call /${robotName}/set_idle_gesture "data: true"; true`);   // off since homingCommand
     sendLocalCommand(local + LAUNCH_COMMANDS.SAY_MOVE_OVER);
     await new Promise(r => setTimeout(r, 1000));
     return 0.0;

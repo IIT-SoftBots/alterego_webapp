@@ -13,7 +13,7 @@ function anyCommand(name, known = {}) {
 
 const EVENT_RE = /^([a-z]+\.)?[a-z_]{2,40}$/;  // server whitelist in src/webapp.js
 
-async function loadWorkflow({ present, masterUp = true, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' }, stuck = new Set(),
+async function loadWorkflow({ globals = {}, present, masterUp = true, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' }, stuck = new Set(),
     waitReply = () => 'data: "{\\"state\\": \\"NAVIGATING\\"}"' }) {
     const log = { launches: [], events: [], popups: [], order: [], commands: [], calls: [] };
     // headIdle false: the tests written before the head controller keep face_tracking.launch (testHeadStack covers ON).
@@ -63,12 +63,12 @@ async function loadWorkflow({ present, masterUp = true, onLaunch = () => {}, bat
                 TOUR_NAVIGATION: 'launch_tour_nav', TOUR_STATE_MACHINE: 'launch_tour_sm',
                 TOUR_NODES: ['/obstacle_manager', '/navigation_server', '/top_level_state_machine_node'] }),
             HEAD_STACK: { SCRIPT: 'HS', NODES: ['/head_command_arbiter', '/head_attention'] },
-            STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3, PAUSED: 4 },
+            STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3, PAUSED: 4, DOCKED: 5 },
             AUTONOMY: { ENABLED: autonomy, WAVE: false, ENV: 'autoenv', LOG: 'log', ARGS: 'args', NODE: '/adriano_autonomy',
                 DETECTOR: '/social_gesture_detector', TOUR_TOPIC: '/tour/command', TOUR_STATUS: '/tour/status',
                 FRAME_HOST: 'h', FRAME_PORT: 1 },
-            NAVIGATION_TARGETS: ['Mostra1', 'DockStation'],
-            NAVIGATION_POSES: { Mostra1: { x: 3.1, y: -3.4, qz: -0.4, qw: 0.9 }, DockStation: { x: 0.5, y: 0.2, qz: 0.99, qw: 0.02 } }
+            NAVIGATION_TARGETS: ['Mostra1', 'Mostra3', 'DockStation'],
+            NAVIGATION_POSES: { Mostra1: { x: 3.1, y: -3.4, qz: -0.4, qw: 0.9 }, Mostra3: { x: 5.45, y: -14.43, qz: 0.9, qw: 0.4 }, DockStation: { x: 0.5, y: 0.2, qz: 0.99, qw: 0.02 } }
         },
         './utils.js': { showLoading(v) { log.order.push(`loading:${v}`); }, updateUI() {} },
         './settings.js': { loadSettings: async () => cfg, getSetting: k => cfg[k] },
@@ -81,8 +81,8 @@ async function loadWorkflow({ present, masterUp = true, onLaunch = () => {}, bat
         }
     }, {
         // Collapse the owner's fixed sleeps so tests run fast.
-        setTimeout: (fn) => setTimeout(fn, 0), setInterval: () => 0, clearInterval() {},
-        fetch: async () => ({ ok: true, json: async () => ({ output: tourOut.value }) }), updateUI() {}
+        setTimeout: (fn) => setTimeout(fn, 0), setInterval: (fn) => { log.interval = fn; return 0; }, clearInterval() {},
+        fetch: async () => ({ ok: true, json: async () => ({ output: tourOut.value }) }), updateUI() {}, ...globals
     });
     return { wf, log, cfg };
 }
@@ -869,6 +869,8 @@ async function testNoMasterBlocksResumePauseHome() {
 }
 
 // A hung await leaves the event loop empty and node exits 0: fail unless the end is reached.
+module.exports = { loadWorkflow, R };
+if (require.main === module) {
 process.exitCode = 1;
 (async () => {
     await testBothPresent();
@@ -901,3 +903,4 @@ process.exitCode = 1;
     console.log('startup fixes tests passed');
     process.exitCode = 0;
 })().catch(error => { console.error(error); process.exitCode = 1; });
+}
