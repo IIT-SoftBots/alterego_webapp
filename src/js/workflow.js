@@ -25,7 +25,9 @@ export function updatePipelineState(ws, state, value){   // exported for tests
     batteryMonitor.updateFSMState(state.pipelineState);
     if (value == STATE.WORK_MODE) needChargeHandled = false;   // P0-2 (minimal): Start / Riprendi: checked again
     // the low-battery return screen and the Pausa lock end at the base, in a pause and at power-off
-    if ([STATE.DOCKED, STATE.PAUSED, STATE.INIT, STATE.POWER_OFF_NUCS].includes(value)) { batteryHomeActive = false; setBatteryHome(false); }
+    if ([STATE.DOCKED, STATE.PAUSED, STATE.INIT, STATE.POWER_OFF_NUCS].includes(value) && batteryHomeActive) {
+        batteryHomeActive = false; setBatteryHome(false); sendLocalCommand(BATTERY_LED.STOP);
+    }
 }
 
 // P0-2 (minimal, 2026-12-04; full version in anima/webapp-controlled-20261203 47882d8): need_for_charge acted only
@@ -243,8 +245,15 @@ export const homingCommand = robotName => `${ROS_COMMANDS.SETUP_LOCAL} && ( ${HA
 // Owner 2026-12-09: from the start of the low-battery return until the base, the lock screen shows it (also when an
 // operator had unlocked the screen; a tap unlocks it again) and Pausa/Riprendi is greyed out (lockPauseOnBatteryHome).
 let batteryHomeActive = false;
+// Owner 2026-12-09: the ReSpeaker ring blinks red during the low-battery return (~/battery_led on the vision PC;
+// the speech node is stopped on the way home, so nothing else drives the ring). Stopped with the battery screen.
+export const BATTERY_LED = {
+    START: 'pkill -f respeaker_battery_blink; (setsid nohup python3 ~/battery_led/respeaker_battery_blink.py >/dev/null 2>&1 &) ; true',
+    STOP: 'pkill -f respeaker_battery_blink; true'
+};
 function showBatteryHome(state) {
     batteryHomeActive = true;
+    sendLocalCommand(BATTERY_LED.START);
     setBatteryHome(true);
     const lock = typeof document === 'undefined' ? null : document.getElementById('unlockOverlay');
     if (lock) lock.style.display = 'block';

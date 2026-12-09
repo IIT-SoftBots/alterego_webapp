@@ -90,11 +90,11 @@ async function testBatteryHomeScreen() {
     assert.ok(w.log.events.some(e => e.event === 'battery.home_screen'));
     const loads = w.log.order.filter(o => typeof o === 'string' && o.startsWith('loading:'));
     assert.equal(loads[1], 'loading:false', 'no spinner over the battery screen after the master check');
+    const led = w.log.launches.filter(c => c.includes('respeaker_battery_blink'));
+    assert.ok(led[0].includes('respeaker_battery_blink.py') && !led.at(-1).includes('.py'), 'red LED on, then off');
     w.log.batteryHome = [];
-    w.wf.updatePipelineState(ws, { pipelineState: 3 }, 3);   // WORK_MODE: no change
-    w.wf.updatePipelineState(ws, { pipelineState: 3 }, 4);   // PAUSED
-    w.wf.updatePipelineState(ws, { pipelineState: 3 }, 5);   // DOCKED
-    assert.deepEqual(w.log.batteryHome, [false, false], 'off in a pause and at the base, untouched in WORK_MODE');
+    w.wf.updatePipelineState(ws, { pipelineState: 3 }, 4);   // PAUSED with no return running: nothing to stop
+    assert.deepEqual(w.log.batteryHome, [], 'no LED stop / screen change outside a return');
 
     const STATE = { INIT: 0, PAUSED: 4, DOCKED: 5 };
     const act = await loadModule('activity.js', { './constants.js': { STATE }, './robotFace.js': { face: () => '' },
