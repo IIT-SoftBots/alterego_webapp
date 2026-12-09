@@ -201,7 +201,7 @@ export const HANDSHAKE_CLEAR = r => `{ timeout 5 rostopic pub -1 ${r}/handshake_
 // robot says TIRED_LINE, then the Home steps run once the voice is done (finished_speaking, or is_speaking True then
 // False; 8 s at most after the line is sent). No text2speech node: no line, no wait. The autonomy said its own
 // tired sentence in the last 10 min (say_tired_spoken in its metrics): no second one.
-export const TIRED_LINE = 'Sono stanco, torno alla mia postazione di ricarica.';
+export const TIRED_LINE = 'Sono stanco, torno alla mia base.';   // owner 2026-12-09: no charger exists, no charging words
 export const tiredLineCommand = robotName => {
     const r = `/${robotName}`;
     return `${HANDSHAKE_CLEAR(r)}; ` +
@@ -267,10 +267,13 @@ export async function sayTiredBeforeHome(robotName) {
 export const HOMING_QUIET = r => `(timeout 5 rosservice call ${r}/head_attention/arbiter/enable "data: false" >/dev/null 2>&1 &) ; ` +
     `(timeout 5 rostopic pub -1 ${r}/face_tracking/auto_mode_status std_msgs/Bool "data: false" >/dev/null 2>&1 &) ; ` +
     `(timeout 5 rosservice call ${r}/set_idle_gesture "data: false" >/dev/null 2>&1 &) ; `;
+// Owner 2026-12-09: speech2text_multilang.launch has respawn="true" (the node restarts after a crash, 3 per 3 weeks).
+// A deliberate stop must end its roslaunch, never only the node, or roslaunch starts it again in 3 s.
+export const STOP_STT_LAUNCH = 'pkill -INT -f "[r]oslaunch (--wait )?alterego_conversation speech2text_multilang"';
 export const homingCommand = robotName => `${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} ); ` +
     HOMING_QUIET(`/${robotName}`) +
     `timeout 5 rostopic pub -1 /${robotName}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: go_home" >/dev/null 2>&1; ` +
-    `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT} >/dev/null 2>&1; true`;
+    `${STOP_STT_LAUNCH} >/dev/null 2>&1; true`;
 
 // Owner 2026-12-09: from the start of the low-battery return until the base, the lock screen shows it (also when an
 // operator had unlocked the screen; a tap unlocks it again) and Pausa/Riprendi is greyed out (lockPauseOnBatteryHome).
@@ -841,7 +844,7 @@ export async function restartSpeech(ws, robotName) {
     logStartupEvent(attemptId, 'speech.restart', { outcome: 'dispatched' });
     showLoading(true);
     try {
-        sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && rosnode kill /${robotName}/speech2text /${robotName}/text2speech`);
+        sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ${STOP_STT_LAUNCH}; rosnode kill /${robotName}/text2speech`);
         await new Promise(r => setTimeout(r, 3000));
         await startAudio(ws, robotName, attemptId);
         return await ensureSpeechReady(robotName, attemptId);
@@ -1065,7 +1068,7 @@ export async function stopAudio(ws, robotName){
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_TTS}`);
     await new Promise(r => setTimeout(r, 2000));
 
-    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT}`);
+    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${STOP_STT_LAUNCH}`);
     await new Promise(r => setTimeout(r, 2000));
 
     return true;
@@ -1120,7 +1123,7 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
     await new Promise(r => setTimeout(r, 3000));
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_TRACKING}`);
     await new Promise(r => setTimeout(r, 3000));
-    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT}`);
+    sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${STOP_STT_LAUNCH}`);
     await new Promise(r => setTimeout(r, 3000));
     await headStopped;
     
@@ -1159,7 +1162,7 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
 // The manual Home button keeps the old order (owner's rules name the battery go-home only).
 async function batteryHomeDrive(robotName, sendDock) {
     const local = `${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && `;
-    sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT}`);
+    sendLocalCommand(local + STOP_STT_LAUNCH);
     if (sendDock) sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`);
     logStartupEvent(newStartupAttemptId(), 'battery.homing_drive', { detail: `send_dock=${sendDock}` });
     while (!(await targetReachedCheck(robotName))) await new Promise(r => setTimeout(r, 2000));
@@ -1168,8 +1171,8 @@ async function batteryHomeDrive(robotName, sendDock) {
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION} /${robotName}${LAUNCH_COMMANDS.STOP_FACE_TRACKING}`);
     await headStopped;
     sendLocalCommand(local + `timeout 5 rosservice call /${robotName}/set_idle_gesture "data: true"; true`);   // off since homingCommand
-    sendLocalCommand(local + LAUNCH_COMMANDS.SAY_MOVE_OVER);
-    await new Promise(r => setTimeout(r, 1000));
+    // 2026-12-09: no SAY_MOVE_OVER here. It was launched after arrival, missed goal_reached and asked for space at
+    // the base; during the drive the autonomy homing mode asks to pass itself.
     return 0.0;
 }
 

@@ -56,7 +56,7 @@ async function testQuietHoming() {
     const c = wf.homingCommand(R);
     for (const re of [/tour\/command std_msgs\/String "data: go_home"/, /head_attention\/arbiter\/enable "data: false"/,
         /face_tracking\/auto_mode_status std_msgs\/Bool "data: false"/, /set_idle_gesture "data: false"/,
-        /rosnode kill \/robot_adriano/]) assert.match(c, re);
+        /pkill -INT -f "\[r\]oslaunch .*speech2text_multilang"/]) assert.match(c, re);
     assert.ok(!c.includes("'"), 'no single quote (bash -c)');
 }
 

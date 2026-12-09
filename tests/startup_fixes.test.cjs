@@ -582,7 +582,9 @@ async function testNeedChargeHoming() {
     assert.ok(goHome >= 0 && dock > goHome, `go_home before DockStation (${goHome}, ${dock})`);
     assert.ok(kill > dock, `autonomy stopped only after the drive (${kill} > ${dock})`);
     assert.ok(!all.some(c => c.includes(w.wf.TIRED_LINE)), 'no webapp tired line: the autonomy node says it');
-    assert.ok(all.slice(0, dock).some(c => /rosnode kill \/robot_adriano\/speech2text|STOP_STT/.test(c)), 'STT off before the drive');
+    assert.ok(all.slice(0, dock).some(c => /speech2text_multilang/.test(c)), 'STT off before the drive');
+    assert.ok(!all.some(c => /SAY_MOVE_OVER|say_move_over/.test(c)), 'no move-over node after arrival (2026-12-09)');
+    assert.ok(!all.some(c => /rosnode kill \/robot_adriano\/speech2text/.test(c)), 'STT stopped via its roslaunch (respawn)');
 }
 
 // need_for_charge with the autonomy tour: one trigger only.
@@ -660,7 +662,7 @@ async function testBatteryTiredLine() {
     assert.ok(cmd.includes('say_tired_spoken'), 'no second tired sentence');
     assert.ok(!cmd.includes("'"), 'no single quote');
     assert.ok(w.log.events.some(e => e.event === 'battery.tired_line' && e.detail === 'tired_line=spoken'), 'logged');
-    assert.equal(w.wf.TIRED_LINE, 'Sono stanco, torno alla mia postazione di ricarica.');
+    assert.equal(w.wf.TIRED_LINE, 'Sono stanco, torno alla mia base.');
     const go = w.wf.navCommands.go(R, 'Mostra1');
     assert.ok(go.indexOf('handshake_cancel') >= 0 && go.indexOf('handshake_status') < go.indexOf('target_location'), 'target waits for the arm');
     assert.ok(w.wf.navCommands.unstuck(R, 'Mostra1').indexOf('handshake_status') < w.wf.navCommands.unstuck(R, 'Mostra1').indexOf('target_location'));
