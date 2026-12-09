@@ -216,6 +216,36 @@ export const tiredLineCommand = robotName => {
         `if [ -e $D/end ]; then echo tired_line=spoken; else echo tired_line=timeout; fi; rm -rf $D; fi`;
 };
 
+// Owner 2026-12-09: the line at the base, before the auto power-off. alterego_say_tired (edge_tts, online) stopped
+// after 1 s on 2026-12-09 and said nothing; now the robot's own voice node says it (ego_speech) and the webapp waits
+// for the end (BASE_LINE_WAIT_S at most). Not spoken (no voice node, timeout): fallback, the old periodic announcement
+// (alterego_adjust_docking say_tired.py: "Ho le batterie quasi scariche...", below 25 %, every 300 s, edge_tts).
+export const BASE_LINE = 'Ho le batterie scariche. Adesso mi spegnerò. Se hai ancora bisogno di me, cambiami le batterie e accendimi di nuovo.';
+const BASE_LINE_WAIT_S = 25;
+export const baseLineCommand = robotName => {
+    const r = `/${robotName}`;
+    return `if ! rosnode list 2>/dev/null | grep -qx ${r}/text2speech; then echo base_line=no_tts; ` +
+        `else D=$(mktemp -d); ` +
+        `{ timeout ${BASE_LINE_WAIT_S + 5} rostopic echo -n1 ${r}/finished_speaking 2>/dev/null | grep -q True && touch $D/end; } >/dev/null 2>&1 & ` +
+        `sleep 1; timeout 5 rostopic pub -1 ${r}/ego_speech std_msgs/String "it-it|NONE|${BASE_LINE}" >/dev/null 2>&1; ` +
+        `{ timeout 5 rostopic pub -1 ${r}/ego_speech std_msgs/String "it-it|NONE|(EOS)" >/dev/null 2>&1 & } ; ` +
+        `sp_end=$((SECONDS+${BASE_LINE_WAIT_S})); while [ ! -e $D/end ] && [ $SECONDS -lt $sp_end ]; do sleep 0.25; done; ` +
+        `if [ -e $D/end ]; then echo base_line=spoken; else echo base_line=timeout; fi; rm -rf $D; fi`;
+};
+export const SAY_TIRED_PERIODIC = 'rosrun alterego_adjust_docking say_tired.py';
+export async function sayBaseLine(robotName) {
+    const local = `${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && `;
+    const res = await sendLocalCommand(local + `( ${baseLineCommand(robotName)} )`, null, true);
+    const m = String((res && res.output) || '').match(/base_line=\S+/);
+    const outcome = m ? m[0] : 'base_line=no_output';
+    logStartupEvent(newStartupAttemptId(), 'battery.base_line', { detail: outcome });
+    if (outcome !== 'base_line=spoken') {
+        sendLocalCommand(local + SAY_TIRED_PERIODIC);   // fallback: the old periodic announcement
+        logStartupEvent(newStartupAttemptId(), 'battery.base_line_fallback', { detail: 'say_tired_periodic' });
+    }
+    return outcome;
+}
+
 export async function sayTiredBeforeHome(robotName) {
     const res = await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ( ${tiredLineCommand(robotName)} )`, null, true);
     const m = String((res && res.output) || '').match(/tired_line=\S+/);
@@ -1471,7 +1501,7 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName) {
                 const auto = getSetting('autoShutdownOnDock');
                 logStartupEvent(attemptId, auto ? 'shutdown.auto' : 'shutdown.auto_skipped',
                     { detail: `${auto ? 'reason=low_battery_docked' : 'setting=off'} ${batteryDetail()}` });
-                sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.SAY_TIRED}`);
+                await sayBaseLine(robotName);   // owner 2026-12-09: the line plays BEFORE the power-off countdown
                 if (auto) {
                     await new Promise(r => setTimeout(r, 15000));
                     robotPowerOffClick(ws, state, false, attemptId);

@@ -302,7 +302,13 @@ async function testLowBatteryShutdownLogged() {
     assert.ok(auto, 'shutdown.auto logged');
     assert.match(auto.detail, /^reason=low_battery_docked level=12 age_ms=800 /);
     assert.ok(auto.detail.length <= 160);
-    assert.ok(log.order.indexOf('shutdown.auto') < log.order.findIndex(c => /launch_say_tired$/.test(c)), 'logged before SAY_TIRED');
+    const line = log.order.findIndex(c => typeof c === 'string' && c.includes('Ho le batterie scariche'));
+    assert.ok(log.order.indexOf('shutdown.auto') < line, 'logged before the base line');
+    // owner 2026-12-09: the base line through the voice node; not confirmed spoken (the fake has no output) ->
+    // fallback, the old periodic say_tired node; the online alterego_say_tired launch is gone
+    assert.ok(has(log.launches, /rosrun alterego_adjust_docking say_tired\.py/), 'fallback: periodic announcement');
+    assert.ok(log.events.some(e => e.event === 'battery.base_line_fallback'));
+    assert.ok(!has(log.launches, /launch_say_tired/));
     const begin = log.events.find(e => e.event === 'shutdown.begin');
     assert.equal(begin && begin.id, auto.id, 'power-off uses the same attemptId');
 }
@@ -437,7 +443,7 @@ async function testAutoShutdownSetting() {
         battery: { getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
     assert.equal(await wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R), true);
     await new Promise(r => setTimeout(r, 50));
-    assert.ok(has(log.launches, /launch_say_tired/), 'says tired also when auto power-off is off (John 30/11)');
+    assert.ok(has(log.launches, /Ho le batterie scariche/), 'says the base line also when auto power-off is off (John 30/11)');
     assert.ok(!log.events.some(e => e.event === 'shutdown.begin'), 'no power-off when auto power-off is off');
     assert.ok(log.events.some(e => e.event === 'shutdown.auto_skipped'));
 }
