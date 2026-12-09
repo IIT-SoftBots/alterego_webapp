@@ -625,7 +625,8 @@ export async function handleDockingMovement(ws, robotName, direction, maxLinDist
         await showSyncedPopup(ws, {
             title: 'Spostamento non terminato',
             text: 'Il controllo dello spostamento è ancora attivo. Tieni il robot sostenuto e controllalo prima di riprovare.',
-            icon: 'error'
+            icon: 'error',
+            timer: 20000, timerProgressBar: true   // 2026-12-09: no tap needed, the low-battery steps follow
         });
         return false;
 
@@ -635,7 +636,8 @@ export async function handleDockingMovement(ws, robotName, direction, maxLinDist
         await showSyncedPopup(ws, {
             title: 'Errore',
             text: 'Lo spostamento non è riuscito. Chiama il tecnico.',
-            icon: 'error'
+            icon: 'error',
+            timer: 20000, timerProgressBar: true   // 2026-12-09: no tap needed, the low-battery steps follow
         });
         return false;
     }

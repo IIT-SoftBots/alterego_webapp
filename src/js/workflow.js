@@ -1487,6 +1487,22 @@ export async function pauseProcedures(ws, state, robotName) {
     }
 }
 
+// Low battery at the base: the base line, then (Settings "Auto power-off at the dock", default ON since 2026-12-09:
+// no charger, the battery is changed by hand) the power-off 15 s later. 2026-11-30 (John): off = the robot stays on.
+async function lowBatteryAtBase(ws, state, robotName) {
+    await loadSettings();
+    if (batteryMonitor.getBatteryLevel() >= 20) return;
+    const attemptId = newStartupAttemptId();
+    const auto = getSetting('autoShutdownOnDock');
+    logStartupEvent(attemptId, auto ? 'shutdown.auto' : 'shutdown.auto_skipped',
+        { detail: `${auto ? 'reason=low_battery_docked' : 'setting=off'} ${batteryDetail()}` });
+    await sayBaseLine(robotName);   // owner 2026-12-09: the line plays BEFORE the power-off countdown
+    if (auto) {
+        await new Promise(r => setTimeout(r, 15000));
+        robotPowerOffClick(ws, state, false, attemptId);
+    }
+}
+
 export async function dockingProcedures(ws, state, maxLinDistance, robotName) {
     
     // Kill all movement
@@ -1494,33 +1510,11 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName) {
 
     // Prepare to docking Forward
     const forwardComplete =  await handleDockingMovement(ws, robotName, "forward", maxLinDistance);
-    if (!forwardComplete) {
-        return false;
-    }
-
-    // Ask for help only if is_docked = TRUE but is_charging = FALSE ?!?
-    // TODO: Check is_docked condition when having automatic docking procedure ready
-    if (maxLinDistance == 0.0){
-        //while (!batteryMonitor.getIsCharging()){
-            await loadSettings();
-            if (batteryMonitor.getBatteryLevel() < 20) {
-                // Low battery at the dock: the robot says it is tired, then STAYS ON and charges (state DOCKED).
-                // 2026-11-30 (John): it used to power off both NUCs 15 s later, with no confirmation (seen on 30/11 at 12:18).
-                // Power Off stays available on the Spegni button. The old automatic power-off runs only with the
-                // Settings switch "Auto power-off at the dock" on (default ON since 2026-12-09: no charger, the battery is changed by hand).
-                const attemptId = newStartupAttemptId();
-                const auto = getSetting('autoShutdownOnDock');
-                logStartupEvent(attemptId, auto ? 'shutdown.auto' : 'shutdown.auto_skipped',
-                    { detail: `${auto ? 'reason=low_battery_docked' : 'setting=off'} ${batteryDetail()}` });
-                await sayBaseLine(robotName);   // owner 2026-12-09: the line plays BEFORE the power-off countdown
-                if (auto) {
-                    await new Promise(r => setTimeout(r, 15000));
-                    robotPowerOffClick(ws, state, false, attemptId);
-                }
-            }   
-            //await new Promise(r => setTimeout(r, 60000));   // 1 minute
-        //}
-    }
+    // 2026-12-09 16:05: the forward docking failed (two Home routines collided) and the routine returned here, so the
+    // robot at the base with 12 % battery never said the base line nor powered off. The low-battery block runs anyway.
+    if (!forwardComplete) logStartupEvent(newStartupAttemptId(), 'docking.forward_failed', { detail: batteryDetail() });
+    if (maxLinDistance == 0.0) await lowBatteryAtBase(ws, state, robotName);
+    if (!forwardComplete) return false;
 
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.DOCKED);

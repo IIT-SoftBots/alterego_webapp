@@ -13,7 +13,7 @@ function anyCommand(name, known = {}) {
 
 const EVENT_RE = /^([a-z]+\.)?[a-z_]{2,40}$/;  // server whitelist in src/webapp.js
 
-async function loadWorkflow({ globals = {}, present, masterUp = true, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' }, stuck = new Set(),
+async function loadWorkflow({ globals = {}, present, masterUp = true, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' }, stuck = new Set(), dockingOk = true,
     waitReply = () => 'data: "{\\"state\\": \\"NAVIGATING\\"}"' }) {
     const log = { launches: [], events: [], popups: [], order: [], commands: [], calls: [] };
     // headIdle false: the tests written before the head controller keep face_tracking.launch (testHeadStack covers ON).
@@ -41,7 +41,7 @@ async function loadWorkflow({ globals = {}, present, masterUp = true, onLaunch =
                 const output = waitReply(cmd);
                 return Promise.resolve({ success: /NAVIGATING|DWELL|RETRY/.test(output), output }); },
             getRobotName: async () => R, initializeIMU: async () => { log.calls.push('imu'); return true; },
-            handleDockingMovement: async () => { log.calls.push('docking'); return true; },
+            handleDockingMovement: async () => { log.calls.push('docking'); return dockingOk; },
             initializeSystem: async () => { log.calls.push('system'); return true; },
             waitForPowerAlertTrigger: async () => true,
             showSyncedPopup: async (_ws, p) => { log.popups.push(p.title); return true; },
@@ -436,6 +436,18 @@ async function testStartModes() {
     assert.ok(!has(w.log.commands, /launch_breath/));
     assert.ok(has(w.log.commands, /launch_nav/), 'full start still launches navigation');
     assert.ok(!has(w.log.launches, /auto_mode_status/));
+}
+
+// Live bug 2026-12-09 16:05: the forward docking failed and the routine returned before the low-battery block: no
+// base line, no power-off, robot left on at 12 %.
+async function testDockingFailStillPowersOff() {
+    const { wf, log } = await loadWorkflow({ present: new Set(), dockingOk: false,
+        battery: { getBatteryLevel: () => 12, getReadingAgeMs: () => 800, getIsDocked: () => true } });
+    assert.equal(await wf.dockingProcedures({ send() {} }, { pipelineState: 3 }, 0.0, R), false, 'docking failed');
+    await new Promise(r => setTimeout(r, 50));
+    assert.ok(log.events.some(e => e.event === 'docking.forward_failed'));
+    assert.ok(log.events.some(e => e.event === 'shutdown.auto'), 'auto power-off still starts');
+    assert.ok(has(log.launches, /Ho le batterie scariche/), 'base line still said');
 }
 
 async function testAutoShutdownSetting() {
@@ -912,6 +924,7 @@ process.exitCode = 1;
     await testRetryAfterFailedStart();
     await testStartModes();
     await testHeadStack();
+    await testDockingFailStillPowersOff();
     await testAutoShutdownSetting();
     await testTour();
     await testAutonomyTour();
