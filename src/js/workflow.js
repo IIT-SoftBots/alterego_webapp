@@ -25,7 +25,7 @@ export function updatePipelineState(ws, state, value){   // exported for tests
     batteryMonitor.updateFSMState(state.pipelineState);
     if (value == STATE.WORK_MODE) needChargeHandled = false;   // P0-2 (minimal): Start / Riprendi: checked again
     // the low-battery return screen and the Pausa lock end at the base, in a pause and at power-off
-    if ([STATE.DOCKED, STATE.PAUSED, STATE.INIT, STATE.POWER_OFF_NUCS].includes(value)) setBatteryHome(false);
+    if ([STATE.DOCKED, STATE.PAUSED, STATE.INIT, STATE.POWER_OFF_NUCS].includes(value)) { batteryHomeActive = false; setBatteryHome(false); }
 }
 
 // P0-2 (minimal, 2026-12-04; full version in anima/webapp-controlled-20261203 47882d8): need_for_charge acted only
@@ -242,7 +242,9 @@ export const homingCommand = robotName => `${ROS_COMMANDS.SETUP_LOCAL} && ( ${HA
 
 // Owner 2026-12-09: from the start of the low-battery return until the base, the lock screen shows it (also when an
 // operator had unlocked the screen; a tap unlocks it again) and Pausa/Riprendi is greyed out (lockPauseOnBatteryHome).
+let batteryHomeActive = false;
 function showBatteryHome(state) {
+    batteryHomeActive = true;
     setBatteryHome(true);
     const lock = typeof document === 'undefined' ? null : document.getElementById('unlockOverlay');
     if (lock) lock.style.display = 'block';
@@ -1247,15 +1249,22 @@ export async function robotPowerOffClick(ws, state, do_check = true, attemptId =
 // Home: the operator's button ("Torna in base"), the low-battery return, and (sendDock false) the docking after
 // the autonomy tour's own return home (checkTourHome). The webapp never starts a go-home at the end of a tour:
 // with AUTONOMY.ENABLED the final return belongs to the autonomy tour program (owner, 2026-11-30).
+let homeRun = 0;   // counts the Home routines started; a stuck one is replaced by the next Torna in base
 export async function robotHomeClick(ws, state, robotName, { sendDock = true, battery = false } = {}) {
     if (!(await masterReadyOrReset(ws, state, newStartupAttemptId(), 'home'))) return false;
+    const run = ++homeRun;
     cancelTourStart();   // a waiting tour start sends no further "start"
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
-    showLoading(true);
+    // Battery return (2026-12-09): no spinner, it would cover the battery lock screen and Torna in base.
+    showLoading(!batteryHomeActive);
 
     // Send Home
     const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery);
+    if (run !== homeRun) {   // a later Torna in base took over (this one was stuck): only the newest one docks
+        logStartupEvent(newStartupAttemptId(), 'home.superseded', { detail: `run=${run} newest=${homeRun}` });
+        return false;
+    }
 
     // Dock to charging station
     const dockProc= await dockingProcedures(ws, state, fwdDistance, robotName);

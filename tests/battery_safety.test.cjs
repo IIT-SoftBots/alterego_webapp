@@ -88,6 +88,8 @@ async function testBatteryHomeScreen() {
     assert.equal(w.log.batteryHome.at(-1), false, 'off again when the (fake) return reached the base');
     assert.equal(lock.style.display, 'block', 'the lock screen is shown');
     assert.ok(w.log.events.some(e => e.event === 'battery.home_screen'));
+    const loads = w.log.order.filter(o => typeof o === 'string' && o.startsWith('loading:'));
+    assert.equal(loads[1], 'loading:false', 'no spinner over the battery screen after the master check');
     w.log.batteryHome = [];
     w.wf.updatePipelineState(ws, { pipelineState: 3 }, 3);   // WORK_MODE: no change
     w.wf.updatePipelineState(ws, { pipelineState: 3 }, 4);   // PAUSED
