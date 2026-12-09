@@ -557,6 +557,19 @@ async function testTourHome() {
 // Live bug 2026-12-01 15:35 (measured): after Riprendi the tour went home for battery, the first status the webapp read
 // was already HOME tour_go_home_battery, and the webapp stayed in WORK_MODE (no docking). A battery HOME always docks,
 // with the homing order: autonomy and head stay until the drive ends, then they stop, then the docking.
+// Live bug 2026-12-09 (measured): the status was wrapped over two YAML lines and grep "^data:" broke it. The reader
+// now prints {"data": "<json>"} on one line (TOUR_STATUS_FILTER); the old one-line form still parses.
+async function testTourStatusFilter() {
+    const w = await loadWorkflow({ present: new Set() });
+    const st = { state: 'NAVIGATING', station: 'Mostra2', go_home: null };
+    assert.deepEqual(w.wf.parseTourStatus(JSON.stringify({ data: JSON.stringify(st) })), st, 'new one-line form');
+    assert.deepEqual(w.wf.parseTourStatus(tourMsg(st)), st, 'old data: form');
+    assert.equal(w.wf.parseTourStatus('data: "{\\"state\\": \\"NAV\\",\\'), null, 'a cut line is no status');
+    assert.equal(w.wf.parseTourStatus('null'), null);
+    assert.ok(!w.wf.TOUR_STATUS_FILTER.includes("'"), 'no single quote (bash -c)');
+    assert.ok(w.wf.tourStatusCommand(R).includes('yaml.safe_load'), 'reader parses the whole YAML message');
+}
+
 async function testTourBatteryHomeFirstRead() {
     const ws = { send() {} };
     const w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut: { value: tourMsg(TOUR_HOME) } });
@@ -905,6 +918,7 @@ process.exitCode = 1;
     await testNavigation();
     await testTourHome();
     await testNeedChargeHome();
+    await testTourStatusFilter();
     await testTourBatteryHomeFirstRead();
     await testNeedChargeHoming();
     await testBatteryTiredLine();

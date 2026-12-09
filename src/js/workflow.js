@@ -130,10 +130,18 @@ let tourHomeDone = false;       // this start's tour return already docked (both
 let tourCheckAt = 0, tourCheckBusy = false;
 
 export const tourStatusCommand = robotName =>
-    `${ROS_COMMANDS.SETUP} && timeout 3 rostopic echo -n1 /${robotName}${AUTONOMY.TOUR_STATUS} 2>/dev/null | grep "^data:"`;
+    `${ROS_COMMANDS.SETUP} && timeout 3 rostopic echo -n1 /${robotName}${AUTONOMY.TOUR_STATUS} 2>/dev/null | ${TOUR_STATUS_FILTER}`;
 
+// 2026-12-09 (measured): rostopic echo prints the ~130-char status JSON as YAML wrapped over two lines, and
+// grep "^data:" kept only the first: every tour read failed ("no tour status", tour=none at every battery return).
+// TOUR_STATUS_FILTER parses the whole YAML message and prints it as one JSON line: {"data": "<status json>"}.
+export const TOUR_STATUS_FILTER = 'python3 -c "import sys,yaml,json;print(json.dumps(yaml.safe_load(sys.stdin.read().split(chr(45)*3)[0])))"';
 export function parseTourStatus(out) {
-    try { return JSON.parse(JSON.parse(String(out || '').trim().replace(/^data:\s*/, ''))); } catch (error) { return null; }
+    try {
+        let v = JSON.parse(String(out || '').trim().replace(/^data:\s*/, ''));
+        if (v && typeof v === 'object' && typeof v.data === 'string') v = v.data;
+        return typeof v === 'string' ? JSON.parse(v) : null;
+    } catch (error) { return null; }
 }
 
 export function isTourGoHome(st) {
@@ -494,7 +502,7 @@ async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => tru
         const subscriber = round ? '' : `for i in $(seq 20); do ${hasSubscriber(topic)} && break; sleep 1; done; `;
         const res = await sendLocalCommand(`${AUTONOMY_SETUP()} && ${subscriber}` +
             `timeout 5 rostopic pub -1 ${topic} std_msgs/String "data: start" >/dev/null 2>&1; sleep 1; ` +
-            `timeout 3 rostopic echo -n1 ${r}${AUTONOMY.TOUR_STATUS} 2>/dev/null | grep "^data:"; true`,
+            `timeout 3 rostopic echo -n1 ${r}${AUTONOMY.TOUR_STATUS} 2>/dev/null | ${TOUR_STATUS_FILTER}; true`,
             { attemptId, stage: 'autonomy_tour_start' }, true);
         st = parseTourStatus(String((res && res.output) || '').split('\n').filter(l => l.startsWith('data:')).pop());   // stdout may carry other lines
         if (st && TOUR_STARTED.includes(st.state)) break;
@@ -592,7 +600,7 @@ export const navCommands = {
         `{ timeout 3 rostopic echo -n1 $R/amcl_pose/pose/covariance 2>/dev/null | head -1 | sed "s/^/AMCL /"; } & ` +
         `{ timeout 3 rostopic echo -n1 $R/move_base/status 2>/dev/null | grep -E "^      id:|^    status: [0-9]|^    text:" | tail -3 | sed "s/^ */MB /"; } & ` +
         `{ timeout 3 rostopic echo -n1 $R/goal_reached 2>/dev/null | grep "^data:" | sed "s/^/GR /"; } & ` +
-        `{ timeout 3 rostopic echo -n1 $R${AUTONOMY.TOUR_STATUS} 2>/dev/null | grep "^data:" | sed "s/^/TOUR /"; } & wait`
+        `{ timeout 3 rostopic echo -n1 $R${AUTONOMY.TOUR_STATUS} 2>/dev/null | ${TOUR_STATUS_FILTER} | sed "s/^/TOUR /"; } & wait`
 };
 
 // Below the battery guard a target outside the polygon is refused, with a message on screen.
