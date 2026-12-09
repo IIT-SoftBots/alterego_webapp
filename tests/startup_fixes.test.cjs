@@ -72,6 +72,7 @@ async function loadWorkflow({ globals = {}, present, masterUp = true, onLaunch =
         },
         './utils.js': { showLoading(v) { log.order.push(`loading:${v}`); }, updateUI() {} },
         './settings.js': { loadSettings: async () => cfg, getSetting: k => cfg[k] },
+        './activity.js': { setBatteryHome(v) { log.batteryHome = (log.batteryHome || []).concat([v]); } },
         './startupLog.js': {
             logStartupEvent: (id, event, f) => {
                 assert.match(event, EVENT_RE, `event name ${event} must pass the server whitelist`);
@@ -236,7 +237,8 @@ async function testStartWaitsForBase() {
         querySelector: () => ({ textContent: '' }) });   // John's maintenance button needs toggle and querySelector
     const document = { getElementById: id => (els[id] = els[id] || el()), querySelector: q => (els[q] = els[q] || el()) };
     const utils = await loadModule('utils.js', {
-        './activity.js': { setRobotState() {} },   // John's activity screen
+        './activity.js': { setRobotState() {}, getRobotState: () => ({}) },   // John's activity screen
+        './settings.js': { getSetting: () => undefined },
         './api.js': { sendLocalCommand() {} },
         './batterymonitor.js': { batteryMonitor: { getPowerAlert: () => false } },
         './constants.js': {
@@ -272,7 +274,7 @@ async function testStartWaitsForBase() {
     const handler = await loadModule('handlerButtonClick/handleMainButtonClick.js', {
         '../api.js': { isBaseReady: async () => false, showSyncedPopup: async () => true },
         '../constants.js': { STATE: { INIT: 0, DOCKED: 1, RECOVERY_FROM_EMERGENCY: 2, WORK_MODE: 3, PAUSED: 4 } },
-        '../utils.js': { updateUI() {} },
+        '../utils.js': { updateUI() {}, pauseLockedByBattery: () => false },
         '../workflow.js': { robotPowerOnClick: async () => { starts++; return true; },
             pauseProcedures() {}, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {} },
         '../startupLog.js': { logStartupEvent() {}, newStartupAttemptId: () => 't' }
@@ -332,7 +334,8 @@ async function testRetryAfterFailedStart() {
         querySelector: () => ({ textContent: '' }) });   // John's maintenance button needs toggle and querySelector
     const document = { getElementById: id => (els[id] = els[id] || el()), querySelector: q => (els[q] = els[q] || el()) };
     const utils = await loadModule('utils.js', {
-        './activity.js': { setRobotState() {} },   // John's activity screen
+        './activity.js': { setRobotState() {}, getRobotState: () => ({}) },   // John's activity screen
+        './settings.js': { getSetting: () => undefined },
         './api.js': { sendLocalCommand() {} },
         './batterymonitor.js': { batteryMonitor: { getPowerAlert: () => false } },
         './constants.js': { STATE: { INIT: 0, ACTIVATE_ROBOT: 1, STAND_UP: 2, WORK_MODE: 3 },

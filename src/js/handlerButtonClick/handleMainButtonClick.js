@@ -1,6 +1,6 @@
 import { isBaseReady, showSyncedPopup} from '../api.js';
 import { STATE } from '../constants.js';
-import { updateUI } from '../utils.js';
+import { updateUI, pauseLockedByBattery } from '../utils.js';
 import { robotPowerOnClick, pauseProcedures, restartFromPauseProcedures, endChargeProcedures, startTour } from '../workflow.js';
 import { logStartupEvent, newStartupAttemptId } from '../startupLog.js';
 
@@ -15,6 +15,12 @@ export async function handleMainButtonClick(ws, state, robotName) {
     const attemptId = newStartupAttemptId();
     if (mainButtonBusy) {
         logStartupEvent(attemptId, 'button.ignored', { outcome: 'busy', pipelineState: state.pipelineState });
+        return false;
+    }
+    // A tap that got through the greyed-out button (another page, a stale screen): no Pausa on the battery return.
+    if (state.pipelineState == STATE.WORK_MODE && pauseLockedByBattery()) {
+        logStartupEvent(attemptId, 'button.ignored', { outcome: 'battery_home', pipelineState: state.pipelineState });
+        updateUI(state);
         return false;
     }
     mainButtonBusy = true;

@@ -9,12 +9,24 @@ const POLL_MS = 2000;
 
 let pipelineState = STATE.INIT;
 let docked = false;
+let batteryHome = false;    // low-battery return home running (owner 2026-12-09): own lock screen, Pausa locked
 let last = null;            // last /api/activity answer
 let failed = false;
 
 export function getRobotState() {
-    return { pipelineState, docked };
+    return { pipelineState, docked, batteryHome };
 }
+
+// workflow.js: true when the low-battery return home starts, false at DOCKED / power-off / INIT
+export function setBatteryHome(on) {
+    batteryHome = !!on;
+    draw();
+}
+
+// Low-battery return home: wins over everything else, also over "Sto parlando" (the robot repeats its
+// "make space" line during the drive). The tone-battery icon blinks.
+export const BATTERY_HOME_SCREEN = { icon: 'fa-battery-quarter', text: 'Batteria scarica: torno alla base',
+    sub: 'Lasciatemi passare, per favore', tone: 'battery', face: 'move' };
 
 // Called by updateUI / the battery monitor
 export function setRobotState(newPipelineState, isDocked) {
@@ -34,7 +46,8 @@ function minutes(seconds) {
 }
 
 // returns { icon, text, sub, tone }
-export function describe(a, state, isDocked) {
+export function describe(a, state, isDocked, onBatteryHome = false) {
+    if (onBatteryHome && state !== STATE.DOCKED) return Object.assign({}, BATTERY_HOME_SCREEN);
     const tour = a && a.tour;
     let base = null;
 
@@ -105,7 +118,7 @@ function faceFor(d) {
 }
 
 function draw() {
-    const d = describe(failed ? null : last, pipelineState, docked);
+    const d = describe(failed ? null : last, pipelineState, docked, batteryHome);
     document.querySelectorAll('[data-activity]').forEach(box => {
         box.className = box.className.replace(/\btone-\w+/g, '').trim() + ' tone-' + d.tone;
         const icon = box.querySelector('.act-icon');

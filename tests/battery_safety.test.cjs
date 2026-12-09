@@ -3,6 +3,9 @@
 // idle gestures), and the guard polygon below 40 % for the operator's targets.
 const assert = require('node:assert/strict');
 const { loadWorkflow, R } = require('./startup_fixes.test.cjs');
+const { loadModule } = require('./vm_loader.cjs');
+const fs = require('node:fs');
+const path = require('node:path');
 const ws = { send() {} };
 const tick = async w => { await w.log.interval(); await new Promise(r => setTimeout(r, 20)); };
 const battery = (o = {}) => ({ timerIsSet: () => true, getState: () => 3, getNeedCharge: () => true,
@@ -72,12 +75,65 @@ async function testGeofence() {
     assert.ok(!P({ x: 0.5, y: 0.2 }) && !P({ x: 1.45, y: -10.33 }) && !P({ x: 9.0, y: -4.0 }), 'dock, Mostra2, past the pillars');
 }
 
+async function testBatteryHomeScreen() {
+    // Owner 2026-12-09: the return home on low battery has its own lock screen and greys out Pausa (setting, default
+    // on); the lock ends at the base, in a pause and at power-off. Auto power-off at the dock is on by default.
+    const lock = { style: { display: 'none' } };
+    const w = await loadWorkflow({ present: new Set(), battery: battery(),
+        globals: { document: { getElementById: id => (id === 'unlockOverlay' ? lock : null) } } });
+    await w.wf.startPowerMonitor(ws, { pipelineState: 3, startMode: 'full' }, R);
+    await tick(w);
+    assert.equal(homes(w), 1);
+    assert.equal(w.log.batteryHome[0], true, 'screen on at the start of the return');
+    assert.equal(w.log.batteryHome.at(-1), false, 'off again when the (fake) return reached the base');
+    assert.equal(lock.style.display, 'block', 'the lock screen is shown');
+    assert.ok(w.log.events.some(e => e.event === 'battery.home_screen'));
+    w.log.batteryHome = [];
+    w.wf.updatePipelineState(ws, { pipelineState: 3 }, 3);   // WORK_MODE: no change
+    w.wf.updatePipelineState(ws, { pipelineState: 3 }, 4);   // PAUSED
+    w.wf.updatePipelineState(ws, { pipelineState: 3 }, 5);   // DOCKED
+    assert.deepEqual(w.log.batteryHome, [false, false], 'off in a pause and at the base, untouched in WORK_MODE');
+
+    const STATE = { INIT: 0, PAUSED: 4, DOCKED: 5 };
+    const act = await loadModule('activity.js', { './constants.js': { STATE }, './robotFace.js': { face: () => '' },
+        './fitText.js': { fitOneLine() {} } }, { document: { querySelectorAll: () => [] }, window: { addEventListener() {} } });
+    const d = act.describe({ speaking: true }, 3, false, true);
+    assert.equal(d.text, 'Batteria scarica: torno alla base', 'wins over "Sto parlando"');
+    assert.equal(d.tone, 'battery');
+    assert.notEqual(act.describe(null, STATE.DOCKED, true, true).tone, 'battery', 'not at the base');
+    assert.notEqual(act.describe(null, 3, false, false).tone, 'battery');
+
+    // updateUI: Pausa greyed out with a subtitle only while the return runs and the setting is not off.
+    for (const [home, setting, locked] of [[true, undefined, true], [true, true, true], [true, false, false], [false, true, false]]) {
+        const els = {};
+        const el = () => ({ disabled: null, style: {}, textContent: '', innerHTML: '', classList: { add() {}, remove() {}, toggle() {} },
+            querySelector: () => ({ textContent: '' }) });
+        const document = { getElementById: id => (els[id] = els[id] || el()), querySelector: q => (els[q] = els[q] || el()) };
+        const utils = await loadModule('utils.js', {
+            './activity.js': { setRobotState() {}, getRobotState: () => ({ batteryHome: home }) },
+            './settings.js': { getSetting: k => (k === 'lockPauseOnBatteryHome' ? setting : undefined) },
+            './api.js': { sendLocalCommand() {} },
+            './batterymonitor.js': { batteryMonitor: { getPowerAlert: () => false } },
+            './constants.js': { STATE: { INIT: 0, WORK_MODE: 3 }, UI_STATES: { POWER_ON: {}, POWER_OFF: {}, SYSTEM_RUNNING: {}, SYSTEM_READY: {} } }
+        }, { document, localStorage: {} });
+        utils.updateUI({ pipelineState: 3, startMode: 'full' });
+        assert.equal(els.mainBtn.disabled, locked, `home=${home} setting=${setting}`);
+        assert.equal(els.mainBtn.innerHTML.includes('Batteria scarica'), locked);
+        assert.equal(els.secondBtn.disabled, false, 'Torna in base stays usable');
+    }
+
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'webapp.js'), 'utf8');
+    assert.match(src, /SETTINGS_DEFAULTS = \{ autoShutdownOnDock: true, lockPauseOnBatteryHome: true,/);
+    assert.ok(!fs.readFileSync(path.join(__dirname, '..', 'src', 'js', 'workflow.js'), 'utf8').includes('metterlo in carica'));
+}
+
 process.exitCode = 1;
 (async () => {
     await testNeedChargeAlreadyTrue();
     await testCriticalLevel();
     await testQuietHoming();
     await testGeofence();
+    await testBatteryHomeScreen();
     console.log('battery safety tests passed');
     process.exitCode = 0;
 })().catch(e => { console.error(e); process.exitCode = 1; });

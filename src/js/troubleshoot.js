@@ -17,7 +17,7 @@ const GROUPS = [
 // Funzioni che usano gli stessi nodi delle prove tecniche (bloccate durante una prova)
 const SHARED_WITH_TESTS = ['pilot', 'body_movement'];
 const WORK_MODE = 3;   // stato "al lavoro" della webapp principale
-const STATE_TEXT = { 4: 'è in pausa', 5: 'è sulla base di ricarica', 0: 'non è ancora stato avviato',
+const STATE_TEXT = { 4: 'è in pausa', 5: 'è alla base', 0: 'non è ancora stato avviato',
                      1: 'si sta accendendo', 2: 'si sta alzando', 6: 'si sta riprendendo da un\'emergenza',
                      7: 'si sta spegnendo', '-1': 'si sta riavviando' };
 

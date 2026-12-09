@@ -50,7 +50,7 @@ export async function handleSecondButtonClick(ws, state, robotName) {
             // Clicked to Go Home
             const warnAnsw = await showSyncedPopup(ws, {
                 title: 'Torna in base',
-                text: "Adriano andrà da solo verso la base di ricarica. Vuoi continuare?",
+                text: "Adriano andrà da solo verso la base. Vuoi continuare?",
                 icon: 'warning',
                 showCancelButton: true, cancelButtonText: 'Annulla',
                 allowOutsideClick: false,

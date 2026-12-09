@@ -452,6 +452,7 @@ body {
 .tone-think { background: #ede9fe !important; color: #5b21b6 !important; }
 .tone-wait  { background: #fef3c7 !important; color: #92400e !important; }
 .tone-off   { background: #f3f4f6 !important; color: #4b5563 !important; }
+.tone-battery { background: #fee2e2 !important; color: #991b1b !important; }
 
 /* ===== John 2026-12-01: lock screen says what the robot is doing ===== */
 #unlockOverlay { background: rgba(17, 24, 39, .55); }
@@ -464,6 +465,9 @@ body {
 .lock-activity .act-sub { font: 600 clamp(1.2rem, 5vw, 1.8rem)/1.2 Ubuntu, "Segoe UI", Arial, sans-serif; opacity: .85; }
 .lock-activity.tone-talk .act-icon, .lock-activity.tone-think .act-icon { animation: act-pulse 1.4s ease-in-out infinite; }
 @keyframes act-pulse { 50% { transform: scale(1.12); opacity: .75; } }
+/* low-battery return home (2026-12-09): the battery icon blinks on the lock screen and in the status panel */
+.tone-battery .act-icon { animation: blink 1.2s ease-in-out infinite alternate; }
+.control-button .btn-sub { display: block; font-size: .55em; font-weight: 600; line-height: 1.15; margin-top: 4px; }
 .lock-hint { position: absolute; bottom: 22px; left: 0; right: 0; text-align: center; color: #fff; opacity: .8;
     font: 600 1.1rem sans-serif; }
 .status-panel, .status-panel h3, .status-tile small, .act-sub { font-family: Ubuntu, "Segoe UI", Arial, sans-serif; }

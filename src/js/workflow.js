@@ -4,6 +4,7 @@ import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE, AUTONOMY, HEAD_STACK, NAVIGATION_
 import { showLoading, updateUI } from './utils.js';
 import { logStartupEvent, newStartupAttemptId } from './startupLog.js';
 import { loadSettings, getSetting } from './settings.js';
+import { setBatteryHome } from './activity.js';
 
 var batteryInterval;
 
@@ -13,7 +14,7 @@ function batteryDetail() {
         `charging=${batteryMonitor.getIsCharging()} docked=${batteryMonitor.getIsDocked()}`;
 }
 
-function updatePipelineState(ws, state, value){
+export function updatePipelineState(ws, state, value){   // exported for tests
     state.pipelineState = value;
             
     ws.send(JSON.stringify({
@@ -23,6 +24,8 @@ function updatePipelineState(ws, state, value){
 
     batteryMonitor.updateFSMState(state.pipelineState);
     if (value == STATE.WORK_MODE) needChargeHandled = false;   // P0-2 (minimal): Start / Riprendi: checked again
+    // the low-battery return screen and the Pausa lock end at the base, in a pause and at power-off
+    if ([STATE.DOCKED, STATE.PAUSED, STATE.INIT, STATE.POWER_OFF_NUCS].includes(value)) setBatteryHome(false);
 }
 
 // P0-2 (minimal, 2026-12-04; full version in anima/webapp-controlled-20261203 47882d8): need_for_charge acted only
@@ -87,7 +90,7 @@ function checkBatteryAlarm(ws, state) {
     const level = freshLevel();
     if (!alarmStep(alarm, level, Date.now(), state.pipelineState == STATE.DOCKED)) return;
     logStartupEvent(newStartupAttemptId(), 'battery.alarm', { detail: batteryDetail() });
-    showSyncedPopup(ws, { title: 'Batteria quasi scarica', text: `Batteria al ${level} %. Il robot torna alla base: riportarlo alla base e metterlo in carica se non ci arriva.`,
+    showSyncedPopup(ws, { title: 'Batteria quasi scarica', text: `Batteria al ${level} %. Il robot torna alla base. Se non ci arriva, riportarlo alla base e cambiare la batteria.`,
         icon: 'error', timer: BATTERY_ALARM.repeat_ms - 5000 });   // not awaited; closes before the next one
 }
 
@@ -237,7 +240,18 @@ export const homingCommand = robotName => `${ROS_COMMANDS.SETUP_LOCAL} && ( ${HA
     `timeout 5 rostopic pub -1 /${robotName}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: go_home" >/dev/null 2>&1; ` +
     `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_STT} >/dev/null 2>&1; true`;
 
+// Owner 2026-12-09: from the start of the low-battery return until the base, the lock screen shows it (also when an
+// operator had unlocked the screen; a tap unlocks it again) and Pausa/Riprendi is greyed out (lockPauseOnBatteryHome).
+function showBatteryHome(state) {
+    setBatteryHome(true);
+    const lock = typeof document === 'undefined' ? null : document.getElementById('unlockOverlay');
+    if (lock) lock.style.display = 'block';
+    updateUI(state);
+    logStartupEvent(newStartupAttemptId(), 'battery.home_screen', { detail: batteryDetail() });
+}
+
 export async function needChargeHome(ws, state, robotName) {
+    showBatteryHome(state);
     const fresh = AUTONOMY.ENABLED ? await readTourStatus(robotName) : null;
     const st = fresh || (AUTONOMY.ENABLED ? lastTourStatus : null);
     if (fresh && !tourHomeDone) {
@@ -1434,7 +1448,7 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName) {
                 // Low battery at the dock: the robot says it is tired, then STAYS ON and charges (state DOCKED).
                 // 2026-11-30 (John): it used to power off both NUCs 15 s later, with no confirmation (seen on 30/11 at 12:18).
                 // Power Off stays available on the Spegni button. The old automatic power-off runs only with the
-                // Settings switch "Auto power-off at the dock" on (default OFF).
+                // Settings switch "Auto power-off at the dock" on (default ON since 2026-12-09: no charger, the battery is changed by hand).
                 const attemptId = newStartupAttemptId();
                 const auto = getSetting('autoShutdownOnDock');
                 logStartupEvent(attemptId, auto ? 'shutdown.auto' : 'shutdown.auto_skipped',

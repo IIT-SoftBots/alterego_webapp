@@ -1,7 +1,8 @@
 import { sendLocalCommand } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { STATE, UI_STATES } from './constants.js';
-import { setRobotState } from './activity.js';
+import { setRobotState, getRobotState } from './activity.js';
+import { getSetting } from './settings.js';
 
 // Salva lo stato dei pulsanti nel localStorage
 export function saveButtonState(buttonId, state) {
@@ -72,9 +73,11 @@ export function updateUI(state) {
             }
             break;
         case STATE.WORK_MODE:
-            mainBtn.disabled = false;
+            mainBtn.disabled = pauseLockedByBattery();
             secondBtn.disabled = false;        
             updateMainBtn('pause');
+            if (mainBtn.disabled) mainBtn.innerHTML = '<i class="fas fa-pause"></i><span>Pausa</span>' +
+                '<small class="btn-sub">Batteria scarica: il robot torna alla base</small>';
             updateSecondBtn(state.startMode === 'static' || state.startMode === 'balance' ? 'power_off' : 'home');
             break;
         case STATE.PAUSED:
@@ -98,6 +101,12 @@ export function updateUI(state) {
         default:
             break;
     }
+}
+
+// Owner 2026-12-09: during the low-battery return home Pausa/Riprendi is greyed out (setting lockPauseOnBatteryHome,
+// default on). Torna in base stays usable: it starts the same return again if the first one crashed.
+export function pauseLockedByBattery() {
+    return getRobotState().batteryHome && getSetting('lockPauseOnBatteryHome') !== false;
 }
 
 function updateMainBtn(show){

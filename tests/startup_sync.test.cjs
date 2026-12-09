@@ -42,7 +42,7 @@ async function testStartStaysBusy() {
     const handler = await loadModule('handlerButtonClick/handleMainButtonClick.js', {
         '../api.js': { isBaseReady: async () => true, showSyncedPopup: async () => true },
         '../constants.js': { STATE: { INIT: 0, DOCKED: 1, RECOVERY_FROM_EMERGENCY: 2, WORK_MODE: 3, PAUSED: 4 } },
-        '../utils.js': { updateUI() { updates++; } },
+        '../utils.js': { updateUI() { updates++; }, pauseLockedByBattery: () => false },
         '../workflow.js': {
             robotPowerOnClick: async () => { starts++; return startup; },
             pauseProcedures() {}, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {}
@@ -72,7 +72,7 @@ async function testPauseStaysBusy() {
     const handler = await loadModule('handlerButtonClick/handleMainButtonClick.js', {
         '../api.js': { isBaseReady: async () => true, showSyncedPopup: async () => true },
         '../constants.js': { STATE: { INIT: 0, DOCKED: 1, RECOVERY_FROM_EMERGENCY: 2, WORK_MODE: 3, PAUSED: 4 } },
-        '../utils.js': { updateUI() {} },
+        '../utils.js': { updateUI() {}, pauseLockedByBattery: () => false },
         '../workflow.js': {
             robotPowerOnClick: async () => true, restartFromPauseProcedures() {}, endChargeProcedures() {}, startTour() {},
             pauseProcedures: () => { pauses++; return new Promise(resolve => { resolvePause = resolve; }); }
