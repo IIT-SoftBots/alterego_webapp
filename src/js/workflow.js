@@ -593,7 +593,8 @@ export function tourAutostartSkip(enabled, setting, state, tourStatus, needCharg
 // Never throws (it runs detached). It waits for the startup drive (startAutonomyTour); the wait ends on Pausa, Home,
 // Stop, a pipeline state other than WORK_MODE, or the switch turned off.
 // station (P5, Riprendi): continue the tour that Pausa interrupted at that station, also with the switch off.
-async function autoStartTour(ws, state, robotName, attemptId, station = null) {
+// station: continue a stopped tour there (forces the start); startAt: where a NEW tour starts (J1), setting still applies.
+async function autoStartTour(ws, state, robotName, attemptId, station = null, startAt = null) {
     try {
     const st = AUTONOMY.ENABLED ? await readTourStatus(robotName) : null;
     const setting = () => (station ? true : getSetting('tourAutostart'));
@@ -602,9 +603,10 @@ async function autoStartTour(ws, state, robotName, attemptId, station = null) {
         if (AUTONOMY.ENABLED) logStartupEvent(attemptId, 'tour.autostart', { outcome: 'skipped', detail: skip });
         return false;
     }
-    logStartupEvent(attemptId, 'tour.autostart', { outcome: 'dispatched', detail: station ? `station=${station}` : '' });
+    const at = station || startAt;
+    logStartupEvent(attemptId, 'tour.autostart', { outcome: 'dispatched', detail: at ? `station=${at}` : '' });
     const keepWaiting = () => !tourAutostartSkip(true, setting(), state, null, batteryMonitor.getNeedCharge());
-    const ok = await startAutonomyTour(robotName, attemptId, { keepWaiting, station });
+    const ok = await startAutonomyTour(robotName, attemptId, { keepWaiting, station: at });
     if (ok) setStartMode(ws, state, 'tour');
     logStartupEvent(attemptId, 'tour.autostart', { outcome: ok ? 'passed' : ok === null ? 'cancelled' : 'failed' });
     return !!ok;
@@ -666,19 +668,50 @@ function setNav(ws, state, data) {
 }
 
 // Direct target. Only in WORK_MODE after a full or tour start (navigation runs; not static, balance or paused).
+// J2 (owner 2026-12-10, John): a manual target during the tour pauses the tour; when the robot reaches the target
+// (move_base ACTIVE, then SUCCEEDED) the tour continues at the station after the nearest one (nextStation, as K5).
+// Ends without a restart on another manual command (navRun), Pausa, Torna in base, emergency or Spegni (homeRun),
+// or after NAV_RESUME_MAX_MS. Not for DockStation (Casa).
+let navRun = 0;
+const NAV_RESUME_MAX_MS = 600000;
+export async function continueTourAfterTarget(ws, state, robotName, target, attemptId,
+        now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms))) {
+    const run = navRun, home = homeRun, end = now() + NAV_RESUME_MAX_MS;
+    const p = NAVIGATION_POSES[target], next = nextStation(p.x, p.y);
+    let active = false;
+    while (run === navRun && home === homeRun && now() < end) {
+        await sleep(2000);
+        let st = null;
+        try { st = lastGoalStatus(await getTopicValue(`/${robotName}/move_base/status`)); } catch (e) { /* no reading */ }
+        if (st === 1) active = true;
+        if (active && st === 3) {
+            if (run !== navRun || home !== homeRun || state.pipelineState != STATE.WORK_MODE) break;
+            logStartupEvent(attemptId, 'nav.tour_continue', { detail: `${target} next=${next}` });
+            return autoStartTour(ws, state, robotName, attemptId, next);
+        }
+    }
+    logStartupEvent(attemptId, 'nav.tour_continue', { outcome: 'skipped', detail: `${target} run=${run === navRun} home=${home === homeRun}` });
+    return false;
+}
+
 export async function navigateTo(ws, state, robotName, target, attemptId = newStartupAttemptId()) {
     if (!NAVIGATION_TARGETS.includes(target)) return false;   // also keeps the shell command to known words
     if (state.pipelineState != STATE.WORK_MODE || (state.startMode && state.startMode !== 'full' && state.startMode !== 'tour')) return false;
     if (!batteryGuardOk(ws, target, attemptId)) return false;
+    navRun++;
+    const resumeTour = AUTONOMY.ENABLED && state.startMode === 'tour' && target !== 'DockStation';
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }   // old tour nodes (harmless if absent)
     cancelTourStart();   // these commands send the tour "stop" (NAV_STOP): no waiting "start" after them
     setNav(ws, state, { navTarget: target, navMode: 'going' });
     logStartupEvent(attemptId, 'nav.target', { outcome: 'dispatched', detail: target });
-    return sendCommand(navCommands.go(robotName, target), { attemptId, stage: 'nav_target' });
+    const ok = await sendCommand(navCommands.go(robotName, target), { attemptId, stage: 'nav_target' });
+    if (ok && resumeTour) continueTourAfterTarget(ws, state, robotName, target, attemptId);   // not awaited
+    return ok;
 }
 
 // Pausa and Interrompi both cancel the goal (nav2points has no pause). Pausa keeps the target for Riprova.
 export async function stopNavigation(ws, state, robotName, mode, attemptId = newStartupAttemptId()) {
+    navRun++;   // J2: no tour restart after an operator stop
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
     cancelTourStart();
     setNav(ws, state, { navMode: mode });
@@ -690,6 +723,7 @@ export async function stopNavigation(ws, state, robotName, mode, attemptId = new
 export async function relocalizeAt(ws, state, robotName, name, attemptId = newStartupAttemptId()) {
     if (!NAVIGATION_POSES[name]) return false;
     if (state.pipelineState != STATE.WORK_MODE && state.pipelineState != STATE.PAUSED) return false;
+    navRun++;   // J2
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
     cancelTourStart();
     setNav(ws, state, { navMode: 'interrupt' });
@@ -1367,7 +1401,8 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
     logStartupEvent(attemptId, 'startup.complete', { pipelineState: state.pipelineState });
 
     // Not awaited: Pausa and Torna in base stay usable while "start" is refused (drive to Mostra1). Only logged.
-    if (autoTour) autoStartTour(ws, state, robotName, attemptId);
+    // J1 (owner 2026-12-10, John): the startup drive already went to TARGET_LOC (Mostra1): the tour starts at the next one.
+    if (autoTour) autoStartTour(ws, state, robotName, attemptId, null, routeAfter(LAUNCH_COMMANDS.TARGET_LOC));
     return true;
     } finally {
         showLoading(false);
@@ -1424,6 +1459,11 @@ export function resumeDrivesAfterReload(ws, state, robotName) {
 }
 // K5 (owner 2026-12-10): the Riprendi station comes from localization: the station after the nearest one in the tour
 // route (NAVIGATION_TARGETS order, as tour.py WAYPOINTS). Paused at a station, the tour continues to the next one.
+export function routeAfter(name) {   // J1: the station after `name` in the tour route; null if not a station
+    const route = NAVIGATION_TARGETS.filter(t => t !== 'DockStation');
+    const i = route.indexOf(name);
+    return i < 0 ? null : route[(i + 1) % route.length];
+}
 export function nextStation(x, y) {
     const route = NAVIGATION_TARGETS.filter(t => t !== 'DockStation');
     let best = 0, bestD = Infinity;

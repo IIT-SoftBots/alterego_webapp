@@ -4,6 +4,7 @@ import { STATE } from '../constants.js';
 import { updateUI } from '../utils.js';
 import { robotHomeClick, robotPowerOffClick } from '../workflow.js';
 import { logStartupEvent, newStartupAttemptId } from '../startupLog.js';
+import { getRobotState } from '../activity.js';
 /**
  * Gestisce il click sul pulsante Home
  * Avvia il movimento verso la posizione home
@@ -45,6 +46,12 @@ export async function handleSecondButtonClick(ws, state, robotName) {
                 type: 'stateUpdate',
                 data: { isPowered: false }
             }));
+        }
+        else if (getRobotState().batteryHome) {
+            // K17 (owner 2026-12-10): during the low-battery return a second Torna in base is ignored; it used to switch
+            // the quiet battery return to the manual Home path (lines to the visitors, wrong battery flag).
+            logStartupEvent(newStartupAttemptId(), 'home.ignored_battery', { pipelineState: state.pipelineState });
+            showSyncedPopup(ws, { title: 'Torna in base', text: 'Adriano sta già tornando alla base (batteria scarica).', icon: 'info' });
         }
         else {
             // Clicked to Go Home

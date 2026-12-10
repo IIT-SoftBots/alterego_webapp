@@ -186,6 +186,61 @@ async function testNoSecondHomeAfterTourHome() {
     assert.ok(!w.log.events.some(e => e.event === 'battery.home_fallback'), 'no second Home');
 }
 
+// K17: during the low-battery return a second Torna in base is ignored (no manual Home, auto-restart flag kept).
+async function testHomeIgnoredDuringBatteryReturn() {
+    const { loadModule } = require('./vm_loader.cjs');
+    const calls = [];
+    const load = batteryHome => loadModule('handlerButtonClick/handleSecondButtonClick.js', {
+        '../api.js': { showSyncedPopup: async (_ws, p) => { calls.push(`popup:${p.title}`); return true; } },
+        '../batterymonitor.js': { batteryMonitor: { setShouldAutoRestart(v) { calls.push(`autorestart:${v}`); } } },
+        '../constants.js': { STATE: { INIT: 0, WORK_MODE: 3, DOCKED: 5, RECOVERY_FROM_EMERGENCY: 9 } },
+        '../utils.js': { updateUI() {} },
+        '../workflow.js': { robotHomeClick() { calls.push('home'); }, robotPowerOffClick() { calls.push('off'); } },
+        '../startupLog.js': { logStartupEvent: (_id, e) => calls.push(e), newStartupAttemptId: () => 'a' },
+        '../activity.js': { getRobotState: () => ({ batteryHome }) }
+    }, { document: { getElementById: () => ({ disabled: false }) }, Swal: { fire() {} } });
+    const ws = { send() {} };
+    await (await load(true)).handleSecondButtonClick(ws, { pipelineState: 3, startMode: 'full' }, R);
+    assert.ok(!calls.includes('home') && !calls.some(c => c.startsWith('autorestart')), `ignored: ${calls}`);
+    assert.ok(calls.includes('home.ignored_battery'));
+    calls.length = 0;
+    await (await load(false)).handleSecondButtonClick(ws, { pipelineState: 3, startMode: 'full' }, R);
+    assert.ok(calls.includes('home'), 'normal Torna in base still works');
+}
+
+// J1: after the startup drive to Mostra1 the tour starts at the next station.
+async function testTourStartsAfterStartupStation() {
+    const { wf } = await loadWorkflow({ present: new Set() });
+    assert.equal(wf.routeAfter('Mostra1'), 'Mostra3');
+    assert.equal(wf.routeAfter('Mostra3'), 'Mostra1');
+    assert.equal(wf.routeAfter('DockStation'), null);
+    const src = fs.readFileSync(path.join(__dirname, '../src/js/workflow.js'), 'utf8');
+    assert.ok(src.includes('autoStartTour(ws, state, robotName, attemptId, null, routeAfter(LAUNCH_COMMANDS.TARGET_LOC))'));
+}
+
+// J2: a manual target during the tour: the tour continues after the target is reached; an operator stop cancels it.
+async function testTourContinuesAfterManualTarget() {
+    const present = new Set([AUTO]);
+    const seq = ['status: 1', 'status: 1', 'status: 3'];
+    let i = 0;
+    const w = await loadWorkflow({ present, autonomy: true, tourOut: { value: tour({ state: 'IDLE', station: 'Mostra1' }) },
+        waitReply: c => tour(/data: start/.test(c) ? { state: 'NAVIGATING', station: 'Mostra3' } : { state: 'IDLE' }),
+        api: { getTopicValue: async () => `status_list:\n  -\n    ${seq[Math.min(i++, seq.length - 1)]}\n` } });
+    const state = { pipelineState: 3, startMode: 'full' };
+    const ws = { send() {} };
+    let t = 0;
+    assert.equal(await w.wf.continueTourAfterTarget(ws, state, R, 'Mostra1', 'a', () => t, async ms => { t += ms; }), true);
+    assert.ok(w.log.launches.some(c => /data: start Mostra3/.test(c)), 'the tour continues at the next station');
+    // an operator stop (Interrompi) during the drive: no restart
+    i = 0;
+    const w2 = await loadWorkflow({ present, autonomy: true, api: { getTopicValue: async () => 'status_list:\n  -\n    status: 1\n' } });
+    let n = 0;
+    const r = await w2.wf.continueTourAfterTarget(ws, state, R, 'Mostra1', 'a', () => n * 2000,
+        async () => { if (++n === 2) await w2.wf.stopNavigation(ws, state, R, 'interrupt'); });
+    assert.equal(r, false);
+    assert.ok(!w2.log.launches.some(c => /data: start/.test(c)));
+}
+
 // P4: no speech restart outside WORK_MODE or during the battery return.
 async function testRestartSpeechOnlyWorking() {
     const w = await loadWorkflow({ present: new Set([TTS, STT]) });
@@ -223,6 +278,9 @@ process.exitCode = 1;
     await testNextStation();
     await testBaseLineStartsVoice();
     await testNoSecondHomeAfterTourHome();
+    await testHomeIgnoredDuringBatteryReturn();
+    await testTourStartsAfterStartupStation();
+    await testTourContinuesAfterManualTarget();
     await testBatteryWinsOverPause();
     await testFailedPauseRestartsHome();
     await testDrivesSurviveReload();

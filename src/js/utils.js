@@ -107,7 +107,7 @@ export function updateUI(state) {
 }
 
 // Owner 2026-12-09: during the low-battery return home Pausa/Riprendi is greyed out (setting lockPauseOnBatteryHome,
-// default on). Torna in base stays usable: it starts the same return again if the first one crashed.
+// default on). K17 (owner 2026-12-10): Torna in base is ignored during it (handleSecondButtonClick).
 export function pauseLockedByBattery() {
     return getRobotState().batteryHome && getSetting('lockPauseOnBatteryHome') !== false;
 }
