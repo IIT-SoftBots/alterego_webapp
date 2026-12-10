@@ -191,7 +191,7 @@ export async function handleStartMode(ws, state, robotName, mode) {
         const started = mode === 'tour' ? await startTour(ws, state, robotName, attemptId)
             : await robotPowerOnClick(ws, state, robotName, attemptId, mode);
         if (!started) {
-            await showSyncedPopup(ws, { title: 'Startup incomplete', text: `${START_MODES[mode].title} did not finish. See Settings > Generale > Startup log.`, icon: 'error' });
+            await showSyncedPopup(ws, { title: 'Avvio non completato', text: `${START_MODES[mode].title} non è terminato. Vedi Impostazioni > Generale > Startup log.`, icon: 'error' });
         }
         return started;
     } finally {

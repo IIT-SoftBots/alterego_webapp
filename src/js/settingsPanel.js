@@ -115,8 +115,8 @@ async function onRestartSpeech() {
     if (!ok) return;
     const ready = await restartSpeech(ws, robotName, state);
     await showSyncedPopup(ws, ready
-        ? { title: 'Speech ready', text: 'Speech recognition and synthesis are running.', icon: 'success', timer: 3000, showConfirmButton: false }
-        : { title: 'Speech not ready', text: 'See Settings > Generale > Startup log.', icon: 'error' });
+        ? { title: 'Voce pronta', text: 'Riconoscimento e sintesi vocale attivi.', icon: 'success', timer: 3000, showConfirmButton: false }
+        : { title: 'Voce non pronta', text: 'Vedi Impostazioni > Generale > Startup log.', icon: 'error' });
 }
 
 // ---------------- Navigazione ----------------
@@ -170,7 +170,7 @@ async function refreshNav() {
 export async function onNavTarget(target) {
     const ws = ctx.getWs();
     if (!navAllowed()) {
-        await showSyncedPopup(ws, { title: 'Navigazione', text: 'Avvia prima il robot (avvio completo).', icon: 'info' });
+        await showSyncedPopup(ws, { title: 'Navigazione', text: 'Accendi prima Adriano (avvio completo).', icon: 'info' });
         return;
     }
     const ok = await showSyncedPopup(ws, {
@@ -186,7 +186,7 @@ async function onNavCommand(cmd) {
     // Stop commands always go out (also when the state is unclear): they only cancel goals.
     if (cmd === 'unstuck') {
         if (!navAllowed() || !ctx.state.navTarget) {
-            await showSyncedPopup(ws, { title: 'Sblocca e riprova', text: ctx.state.navTarget ? 'Avvia prima il robot (avvio completo).' : 'Nessun obiettivo da ripetere.', icon: 'info' });
+            await showSyncedPopup(ws, { title: 'Sblocca e riprova', text: ctx.state.navTarget ? 'Accendi prima Adriano (avvio completo).' : 'Nessun obiettivo da ripetere.', icon: 'info' });
             return;
         }
         const ok = await showSyncedPopup(ws, { title: 'Sblocca e riprova', text: `Il robot riparte verso ${ctx.state.navTarget}. Libera lo spazio. Continuare?`,
@@ -197,7 +197,7 @@ async function onNavCommand(cmd) {
     }
     if (cmd === 'retry') {
         if (!navAllowed() || !ctx.state.navTarget) {
-            await showSyncedPopup(ws, { title: 'Riprova', text: ctx.state.navTarget ? 'Avvia prima il robot (avvio completo).' : 'Nessun obiettivo da ripetere.', icon: 'info' });
+            await showSyncedPopup(ws, { title: 'Riprova', text: ctx.state.navTarget ? 'Accendi prima Adriano (avvio completo).' : 'Nessun obiettivo da ripetere.', icon: 'info' });
             return;
         }
         await retryNavigation(ws, ctx.state, ctx.robotName);
@@ -210,7 +210,7 @@ async function onNavCommand(cmd) {
 async function onRelocalize(name) {
     const ws = ctx.getWs();
     if (ctx.state.pipelineState != STATE.WORK_MODE && ctx.state.pipelineState != STATE.PAUSED) {
-        await showSyncedPopup(ws, { title: 'Localizzazione', text: 'Avvia prima il robot.', icon: 'info' });
+        await showSyncedPopup(ws, { title: 'Localizzazione', text: 'Accendi prima Adriano.', icon: 'info' });
         return;
     }
     const ok = await showSyncedPopup(ws, { title: `Sono a ${name}`, text: `Il robot è davvero su ${name}, girato come al solito? Il robot si ferma e la sua posizione viene reimpostata.`,

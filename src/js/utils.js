@@ -77,11 +77,11 @@ export function updateUI(state) {
             secondBtn.disabled = false;        
             updateMainBtn('pause');
             if (mainBtn.disabled) mainBtn.innerHTML = '<i class="fas fa-pause"></i><span>Pausa</span>' +
-                '<small class="btn-sub">Batteria scarica: il robot va a ricaricarsi</small>';   // owner 2026-12-10
+                '<small class="btn-sub">Batteria scarica: il robot torna alla base</small>';   // owner 2026-12-10
             const second = state.startMode === 'static' || state.startMode === 'balance' ? 'power_off' : 'home';
             updateSecondBtn(second);
             if (mainBtn.disabled && second === 'home') secondBtn.innerHTML +=
-                '<small class="btn-sub">Il robot va a ricaricarsi</small>';
+                '<small class="btn-sub">Il robot torna alla base</small>';
             break;
         case STATE.PAUSED:
             mainBtn.disabled = false;        
@@ -169,10 +169,10 @@ export function updateBatteryGraphics(powerAlert, isCharging, isDocked, batteryL
     if (powerAlert) {
         batteryStatus.style.backgroundColor = UI_STATES.BATTERY_ALERT.color;
         batteryIcon.innerHTML += "<span style=\"color:rgb(250, 155, 30)\"><i class=\"fa fa-triangle-exclamation blink\"></i></span>";
-        dockingIcon.innerHTML = "<span style=\"color:rgb(250, 155, 30)\"><i class=\"fas fa-charging-station blink\"></i></span>";
+        dockingIcon.innerHTML = "<span style=\"color:rgb(250, 155, 30)\"><i class=\"fas fa-home blink\"></i></span>";
     } else {
         batteryStatus.style.backgroundColor = UI_STATES.BATTERY_OK.color;
-        dockingIcon.innerHTML = "<i class=\"fas fa-charging-station\"></i>";
+        dockingIcon.innerHTML = "<i class=\"fas fa-home\"></i>";
 
         if (batteryLevel > 75){          //75-100%
             batteryIcon.innerHTML += "<i class=\"fa fa-battery-full\"></i>";

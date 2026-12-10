@@ -191,7 +191,7 @@ async function testResumeStaysPaused() {
     const state = { pipelineState: 4 };
     assert.equal(await wf.restartFromPauseProcedures({ send() {} }, state, R), false);
     assert.equal(state.pipelineState, 4);
-    assert.deepEqual(log.popups, ['Speech not ready']);
+    assert.deepEqual(log.popups, ['Voce non pronta']);
 }
 
 async function testOptionalNodesDoNotAbort() {

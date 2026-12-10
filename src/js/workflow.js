@@ -1563,7 +1563,7 @@ async function masterReadyOrReset(ws, state, attemptId, action) {
     updatePipelineState(ws, state, STATE.INIT);
     showSyncedPopup(ws, {
         title: 'Adriano non è attivo',
-        text: 'Il sistema di Adriano è spento (per esempio dopo un riavvio). Premi "Avvia" per farlo ripartire.',
+        text: 'Il sistema di Adriano è spento (per esempio dopo un riavvio). Premi "Accendi Adriano" per farlo ripartire.',
         icon: 'warning'
     });
     return false;
@@ -1591,8 +1591,8 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
     if (!(await ensureSpeechReady(robotName, attemptId))) {
         logStartupEvent(attemptId, 'resume.failed', { stage: 'speech', pipelineState: state.pipelineState });
         showSyncedPopup(ws, {
-            title: 'Speech not ready',
-            text: 'Speech recognition or speech synthesis did not start. The robot stays paused.',
+            title: 'Voce non pronta',
+            text: 'Il riconoscimento vocale o la sintesi vocale non sono partiti. Il robot resta in pausa.',
             icon: 'error'
         });
         return false;
