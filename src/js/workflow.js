@@ -475,6 +475,13 @@ export async function stopAutonomy(robotName, keepNode = false) {
 // bumps tourStartEpoch (Pausa, Torna in base, Power Off, emergency, the Navigazione menu), or a newer start begins.
 // onWait runs once, when the wait begins. Returns true when the tour runs, false when it failed, null when cancelled.
 const TOUR_STARTED = ['NAVIGATING', 'DWELL', 'RETRY'];
+// 2026-12-10 09:15 (measured): "start" during a conversation gives PAUSED/conversation, and the tour drove at 10:16 by
+// itself. That is a started tour, not a refusal.
+export const tourStarted = st => !!st && (TOUR_STARTED.includes(st.state) || (st.state === 'PAUSED' && st.reason === 'conversation'));
+// The status line among other stdout lines: TOUR_STATUS_FILTER prints {"data": ...}; the old form was data: "...".
+// 2026-12-10: this read still kept only 'data:' lines after 0ad1244, so every autostart ended "no tour status".
+export const lastTourStatusLine = out => String(out || '').split('\n').map(l => l.trim())
+    .filter(l => l.startsWith('{') || l.startsWith('data:')).pop();
 const TOUR_REFUSED_GOAL = 'start_refused_another_goal_is_active';
 const TOUR_START_WAIT_MS = 300000;
 const TOUR_START_TRIES = 18;
@@ -504,8 +511,8 @@ async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => tru
             `timeout 5 rostopic pub -1 ${topic} std_msgs/String "data: start" >/dev/null 2>&1; sleep 1; ` +
             `timeout 3 rostopic echo -n1 ${r}${AUTONOMY.TOUR_STATUS} 2>/dev/null | ${TOUR_STATUS_FILTER}; true`,
             { attemptId, stage: 'autonomy_tour_start' }, true);
-        st = parseTourStatus(String((res && res.output) || '').split('\n').filter(l => l.startsWith('data:')).pop());   // stdout may carry other lines
-        if (st && TOUR_STARTED.includes(st.state)) break;
+        st = parseTourStatus(lastTourStatusLine(res && res.output));   // stdout may carry other lines
+        if (tourStarted(st)) break;
         if (st && (st.go_home || st.reason === 'start_refused_going_home')) {   // battery go-home: never "start" again
             logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_tour_start', outcome: 'cancelled', detail: 'battery go-home' });
             return null;
@@ -523,7 +530,7 @@ async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => tru
         if (++tries >= TOUR_START_TRIES || (st && st.reason === TOUR_REFUSED_GOAL)) break;   // the second: wait timed out
         await new Promise(res => setTimeout(res, 1000));
     }
-    const ok = !!(st && TOUR_STARTED.includes(st.state));
+    const ok = tourStarted(st);
     if (waitingSince !== null) logStartupEvent(attemptId, 'tour.wait', { stage: 'autonomy_tour_start', outcome: ok ? 'ended' : 'timeout',
         detail: `${Math.round((Date.now() - waitingSince) / 1000)} s` });
     logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_tour_start', outcome: ok ? 'passed' : 'failed',

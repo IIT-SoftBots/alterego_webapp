@@ -536,7 +536,8 @@ async function testNavigation() {
 
 // Tour return home (adriano_autonomy docs/TOUR_STATUS.md): a change to HOME with go_home "tour_go_home_*" docks
 // without a second DockStation; a latched HOME, or our own DockStation (dock_requested, go_home null), does nothing.
-const tourMsg = st => `data: "${JSON.stringify(st).replace(/"/g, '\\"')}"`;
+// The real output of tourStatusCommand / TOUR_STATUS_FILTER since 0ad1244: one JSON line {"data": "<status json>"}.
+const tourMsg = st => JSON.stringify({ data: JSON.stringify(st) });
 const TOUR_HOME = { state: 'HOME', reason: 'tour_go_home_battery', go_home: 'tour_go_home_battery' };
 async function waitFor(pred) { for (let i = 0; i < 100 && !pred(); i++) await new Promise(r => setTimeout(r, 5)); }
 
@@ -575,7 +576,15 @@ async function testTourStatusFilter() {
     const w = await loadWorkflow({ present: new Set() });
     const st = { state: 'NAVIGATING', station: 'Mostra2', go_home: null };
     assert.deepEqual(w.wf.parseTourStatus(JSON.stringify({ data: JSON.stringify(st) })), st, 'new one-line form');
-    assert.deepEqual(w.wf.parseTourStatus(tourMsg(st)), st, 'old data: form');
+    const oldForm = `data: "${JSON.stringify(st).replace(/"/g, '\\"')}"`;
+    assert.deepEqual(w.wf.parseTourStatus(oldForm), st, 'old data: form');
+    // 2026-12-10: the autostart read kept only 'data:' lines, so the new form never parsed ("no tour status").
+    assert.deepEqual(w.wf.parseTourStatus(w.wf.lastTourStatusLine('setup noise\n' + tourMsg(st) + '\n')), st, 'new form among other lines');
+    assert.deepEqual(w.wf.parseTourStatus(w.wf.lastTourStatusLine('noise\n' + oldForm)), st, 'old form among other lines');
+    assert.equal(w.wf.lastTourStatusLine('only noise'), undefined);
+    assert.equal(w.wf.tourStarted({ state: 'PAUSED', reason: 'conversation' }), true, 'paused by a conversation = started');
+    assert.equal(w.wf.tourStarted({ state: 'PAUSED', reason: 'operator' }), false);
+    assert.equal(w.wf.tourStarted({ state: 'IDLE', reason: 'start_refused_another_goal_is_active' }), false);
     assert.equal(w.wf.parseTourStatus('data: "{\\"state\\": \\"NAV\\",\\'), null, 'a cut line is no status');
     assert.equal(w.wf.parseTourStatus('null'), null);
     assert.ok(!w.wf.TOUR_STATUS_FILTER.includes("'"), 'no single quote (bash -c)');
