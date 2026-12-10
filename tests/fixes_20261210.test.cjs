@@ -130,7 +130,8 @@ async function testBatteryWinsOverPause() {
 // K7: a failed Pausa restarts the drive it cancelled.
 async function testFailedPauseRestartsHome() {
     const present = new Set([TTS, STT]);
-    const w = await loadWorkflow({ present, stuck: new Set([STT]), api: { targetReachedCheck: async () => false, getTopicValue: async () => '' } });
+    let reached = false;   // set at the end: the Home loops would keep the process alive
+    const w = await loadWorkflow({ present, stuck: new Set([STT]), api: { targetReachedCheck: async () => reached, getTopicValue: async () => '' } });
     const state = { pipelineState: 3, startMode: 'full' };
     const ws = { send() {} };
     w.wf.robotHomeClick(ws, state, R);
@@ -138,11 +139,14 @@ async function testFailedPauseRestartsHome() {
     assert.equal(await w.wf.pauseProcedures(ws, state, R), false);
     await waitFor(() => w.log.commands.filter(c => /DOCK_STATION/.test(c)).length === 2);
     assert.equal(w.log.commands.filter(c => /DOCK_STATION/.test(c)).length, 2, 'K7: Torna in base again');
+    reached = true;
 }
 
 // K24: the drives are kept in the page state; a normal stop or start clears them; a reload resumes a Home drive.
 async function testDrivesSurviveReload() {
-    const w = await loadWorkflow({ present: new Set([TTS, STT]), api: { targetReachedCheck: async () => false, getTopicValue: async () => '' } });
+    let reached = false;
+    const api = { targetReachedCheck: async () => reached, getTopicValue: async () => '' };
+    const w = await loadWorkflow({ present: new Set([TTS, STT]), api });
     const sent = [];
     const ws = { send: m => sent.push(JSON.parse(m).data) };
     const state = { pipelineState: 3, startMode: 'full' };
@@ -152,11 +156,116 @@ async function testDrivesSurviveReload() {
     assert.ok(sent.some(d => d && d.homeDrive), 'sent to the server');
     w.wf.updatePipelineState(ws, state, 0);   // INIT (power-off and restart)
     assert.equal(state.homeDrive, null, 'a normal stop clears it');
-    const r = await loadWorkflow({ present: new Set(), api: { targetReachedCheck: async () => false, getTopicValue: async () => '' } });
-    r.wf.resumeDrivesAfterReload(ws, { pipelineState: 0, homeDrive: { battery: false } }, R);
+    const r = await loadWorkflow({ present: new Set(), api, globals: { location: KIOSK } });
+    await r.wf.resumeDrivesAfterReload(ws, { pipelineState: 0, homeDrive: { battery: false } }, R);
     assert.ok(!r.log.events.some(e => e.event === 'home.resume_after_reload'), 'not after a restart (INIT)');
-    r.wf.resumeDrivesAfterReload(ws, { pipelineState: 3, startMode: 'full', homeDrive: { battery: false } }, R);
+    await r.wf.resumeDrivesAfterReload(ws, { pipelineState: 3, startMode: 'full', homeDrive: { battery: false } }, R);
     assert.ok(r.log.events.some(e => e.event === 'home.resume_after_reload'), 'WORK_MODE: the Home wait resumes');
+    reached = true;
+}
+
+const KIOSK = { hostname: 'localhost', port: '' };
+
+// R3-3: a failed Pausa during the tour restarts the tour; when that start fails it never falls back to a direct
+// drive (its NAV_STOP cancelled a later Torna in base).
+async function testFailedPauseNoNavFallback() {
+    const present = new Set([TTS, STT, AUTO]);
+    const w = await loadWorkflow({ present, stuck: new Set([STT]), autonomy: true, tourOut: { value: tour({ state: 'IDLE' }) },
+        api: { getTopicValue: async t => (/amcl_pose/.test(t) ? POSE(3.5, -4.5) : '') } });
+    const state = { pipelineState: 3, startMode: 'tour' };
+    assert.equal(await w.wf.pauseProcedures({ send() {} }, state, R), false);
+    await waitFor(() => w.log.events.some(e => e.event === 'tour.autostart' && e.outcome === 'failed'));
+    assert.ok(w.log.events.some(e => e.event === 'tour.autostart' && e.outcome === 'failed'), 'K7: the tour restart was tried');
+    await new Promise(r => setTimeout(r, 50));
+    assert.ok(!w.log.commands.some(c => /target_location std_msgs\/String "data: Mostra/.test(c)), 'no direct drive to the station');
+}
+
+// R3-4: the Home resume after a reload runs only on the kiosk page and only with the ROS master up.
+async function testResumeOnlyKioskWithMaster() {
+    const stored = () => ({ pipelineState: 3, startMode: 'full', homeDrive: { battery: false } });
+    const api = { targetReachedCheck: async () => true, getTopicValue: async () => '' };
+    const resumed = w => w.log.events.some(e => e.event === 'home.resume_after_reload' && !e.outcome);
+    const ws = { send() {} };
+    const second = await loadWorkflow({ present: new Set(), api });   // no kiosk location: a second open page
+    await second.wf.resumeDrivesAfterReload(ws, stored(), R);
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(!resumed(second) && !second.log.commands.some(c => /DOCK_STATION/.test(c)), 'second page: no second Home');
+    const cold = await loadWorkflow({ present: new Set(), api, masterUp: null, globals: { location: KIOSK } });
+    const st = stored();
+    await cold.wf.resumeDrivesAfterReload(ws, st, R);
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(!resumed(cold) && !cold.log.calls.includes('docking'), 'master unknown (cold boot): no Home');
+    assert.ok(!cold.log.order.includes('loading:true'), 'no spinner');
+    assert.equal(st.homeDrive, null, 'the stored Home is dropped');
+    const kiosk = await loadWorkflow({ present: new Set(), api, globals: { location: KIOSK } });
+    await kiosk.wf.resumeDrivesAfterReload(ws, stored(), R);
+    assert.ok(resumed(kiosk), 'kiosk, master up: the Home resumes');
+    await waitFor(() => kiosk.log.calls.includes('docking'));
+    const main = fs.readFileSync(path.join(__dirname, '../src/js/main.js'), 'utf8');
+    assert.ok(main.includes('updatePipelineState(ws, state, STATE.INIT)'), 'main.js INIT also clears the stored drives');
+}
+
+// R3-6: the battery go_home reaches the tour right after the speech stop, before the gesture waits.
+async function testHomingGoHomeBeforeWaits() {
+    const { wf } = await loadWorkflow({ present: new Set() });
+    const c = wf.homingCommand(R);
+    const goHome = c.indexOf('data: go_home');
+    assert.ok(c.indexOf('speech2text_multilang') < goHome, 'the speech node still stops first');
+    assert.ok(goHome >= 0 && goHome < c.indexOf('gesture_status') && goHome < c.indexOf('gesture_active'), c);
+}
+
+// R3-7: no tour-HOME Home routine while Pausa runs; a PREEMPTED Home goal is sent again.
+async function testNoTourHomeDuringPause() {
+    const present = new Set([TTS, STT]);
+    const hold = {};
+    const w = await loadWorkflow({ present, autonomy: true, tourOut: { value: tour({ state: 'HOME', go_home: 'tour_go_home_battery' }) },
+        api: { waitForNodesGone: async nodes => { await hold.w.log.interval(); const alive = nodes.filter(n => present.has(n)); return { gone: !alive.length, alive }; } } });
+    hold.w = w;
+    const ws = { send() {} };
+    const state = { pipelineState: 3, startMode: 'full' };
+    await w.wf.startPowerMonitor(ws, state, R);
+    assert.equal(await w.wf.pauseProcedures(ws, state, R), true);
+    assert.ok(!w.log.events.some(e => e.event === 'tour.home'), 'no Home routine started during Pausa');
+    let reached = false, t = 0;
+    const w2 = await loadWorkflow({ present: new Set(), api: { targetReachedCheck: async () => reached,
+        getTopicValue: async () => STATUS.replace('status: 4', 'status: 2') } });
+    assert.equal(await w2.wf.waitHome(ws, R, 0, () => t, async ms => { t += ms; if (t >= 20000) reached = true; }), true);
+    assert.equal(w2.log.commands.filter(c => /DOCK_STATION/.test(c)).length, 1, 'PREEMPTED: DockStation again');
+}
+
+// R3-8: the move_base cancel is not delayed by the tour stop.
+async function testNavStopCancelFirst() {
+    const c = (await loadWorkflow({ present: new Set(), autonomy: true })).wf.navCommands.stop(R);
+    assert.ok(c.indexOf('move_base/cancel') < c.indexOf('data: stop'), c);
+    assert.ok(/\(timeout 5 rostopic pub -1 \/robot_adriano\/move_base\/cancel [^)]*&\)/.test(c), `cancel in the background: ${c}`);
+    const off = (await loadWorkflow({ present: new Set() })).wf.navCommands.go(R, 'Mostra1');
+    assert.ok(/move_base\/cancel actionlib_msgs\/GoalID "\{\}"; /.test(off) && !off.includes('&)'), `no tour: cancel in the foreground: ${off}`);
+}
+
+// R3-11: Riprendi continues to the station the tour was driving to (not the K5 one); that target is in memory only.
+async function testResumeCutDrive() {
+    const run = async reset => {
+        const present = new Set([TTS, STT, AUTO]);
+        const tourOut = { value: tour({ state: 'NAVIGATING', station: 'Mostra3' }) };
+        const sent = [];
+        const w = await loadWorkflow({ present, autonomy: true, tourOut, onLaunch: relaunching(present), waitReply: c =>
+            tour(/data: start/.test(c) ? { state: 'NAVIGATING', station: 'Mostra3' } : { state: 'IDLE' }),
+            api: { getTopicValue: async t => (/amcl_pose/.test(t) ? POSE(5.4, -14) : '') } });   // past the midpoint: K5 = Mostra1
+        const ws = { send: m => sent.push(m) };
+        const state = { pipelineState: 3, startMode: 'tour' };
+        await w.wf.checkTourHome(ws, state, R, 0);   // the last tour/status read: driving to Mostra3
+        assert.equal(await w.wf.pauseProcedures(ws, state, R), true);
+        assert.equal(state.interruptedDrive.station, 'Mostra1', 'the stored (K5) station');
+        assert.ok(!sent.some(m => m.includes('Mostra3')), 'the cut target is never sent to the server');
+        if (reset) { w.wf.updatePipelineState(ws, state, 0); state.pipelineState = 4; }
+        tourOut.value = tour({ state: 'IDLE' });
+        assert.equal(await w.wf.restartFromPauseProcedures(ws, state, R), true);
+        await waitFor(() => w.log.launches.some(c => /data: start/.test(c)));
+        return w.log.launches.filter(c => /data: start/.test(c));
+    };
+    const starts = await run(false);
+    assert.ok(starts.some(c => /data: start Mostra3/.test(c)), `Riprendi drives on to Mostra3: ${starts}`);
+    assert.ok(!(await run(true)).some(c => /data: start Mostra3/.test(c)), 'a reset clears the cut target');
 }
 
 // K23: no voice node at the base: the voice node is started and the line is said once (measured 2026-12-10 14:43:
@@ -174,8 +283,9 @@ async function testBaseLineStartsVoice() {
 // K23: the tour return was already docked (tour.home), then needChargeHome waited for the tour: no second Home.
 async function testNoSecondHomeAfterTourHome() {
     const tourOut = { value: tour({ state: 'HOME', go_home: 'tour_go_home_battery' }) };
+    let reached = false;   // set at the end: the Home loop would keep the process alive
     const w = await loadWorkflow({ present: new Set(), autonomy: true, tourOut,
-        api: { targetReachedCheck: async () => false, getTopicValue: async () => '' } });
+        api: { targetReachedCheck: async () => reached, getTopicValue: async () => '' } });
     const state = { pipelineState: 3, startMode: 'tour' };
     const ws = { send() {} };
     assert.equal(await w.wf.checkTourHome(ws, state, R, 0), true);
@@ -184,6 +294,7 @@ async function testNoSecondHomeAfterTourHome() {
     tourOut.value = tour({ state: 'HOME', go_home: 'tour_go_home_battery' });
     await w.wf.checkTourHome(ws, state, R, Date.now() + 200000);
     assert.ok(!w.log.events.some(e => e.event === 'battery.home_fallback'), 'no second Home');
+    reached = true;
 }
 
 // K17: during the low-battery return a second Torna in base is ignored (no manual Home, auto-restart flag kept).
@@ -269,7 +380,17 @@ function testLiveFlags() {
 }
 
 process.exitCode = 1;
+let failed = 0;
+const t = async fn => {   // each test reports on its own, so a run on old code shows every failing test
+    try { await fn(); console.log(`PASS ${fn.name}`); } catch (e) { failed++; console.log(`FAIL ${fn.name}: ${e.message}`); }
+};
 (async () => {
+    await t(testFailedPauseNoNavFallback);
+    await t(testResumeOnlyKioskWithMaster);
+    await t(testHomingGoHomeBeforeWaits);
+    await t(testNoTourHomeDuringPause);
+    await t(testNavStopCancelFirst);
+    await t(testResumeCutDrive);
     await testLastGoalStatus();
     await testHomeNeverGivesUp();
     await testPauseResumeTour();
@@ -286,6 +407,9 @@ process.exitCode = 1;
     await testDrivesSurviveReload();
     await testHandshakeWaitNotAbort();
     testLiveFlags();
+    if (failed) throw new Error(`${failed} R3 test(s) failed`);
     console.log('fixes 2026-12-10 tests passed');
     process.exitCode = 0;
-})().catch(e => { console.error(e); process.exitCode = 1; });
+})().catch(e => { console.error(e); process.exitCode = 1; })
+    // Backstop: a routine a test left running (a Home wait polls with the collapsed setTimeout) must not keep node alive.
+    .finally(() => process.exit(process.exitCode));

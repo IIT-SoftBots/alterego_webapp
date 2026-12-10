@@ -525,7 +525,7 @@ async function testNavigation() {
     assert.equal(state.startMode, 'full', 'old tour mode ends');
     assert.equal(state.navTarget, 'Mostra1');
     const go = w.log.commands.find(c => c.includes('target_location'));
-    assert.ok(/tour\/command std_msgs\/String "data: stop".*move_base\/cancel.*sleep 2.*target_location std_msgs\/String "data: Mostra1"/.test(go), go);
+    assert.ok(/move_base\/cancel.*tour\/command std_msgs\/String "data: stop".*sleep 2.*target_location std_msgs\/String "data: Mostra1"/.test(go), go);   // R3-8: cancel first
     assert.ok(!go.includes("'"), 'no single quote');
     await w.wf.stopNavigation(ws, state, R, 'pause');
     assert.ok(w.log.commands[w.log.commands.length - 1].includes('move_base/cancel'));
@@ -864,7 +864,7 @@ async function testRelocalize() {
     assert.equal(await w.wf.relocalizeAt(ws, state, R, 'Nowhere'), false);
     assert.equal(await w.wf.relocalizeAt(ws, state, R, 'Mostra1'), true);
     const c = w.log.commands[w.log.commands.length - 1];
-    assert.ok(/tour\/command.*"data: stop".*move_base\/cancel.*\/initialpose .*x: 3.1, y: -3.4.*z: -0.4, w: 0.9.*clear_costmaps/.test(c), c);
+    assert.ok(/move_base\/cancel.*tour\/command.*"data: stop".*\/initialpose .*x: 3.1, y: -3.4.*z: -0.4, w: 0.9.*clear_costmaps/.test(c), c);
     assert.ok(!c.includes("'") && !c.includes('target_location'), 'no quote, no motion');
     assert.equal(await w.wf.unstuckNavigation(ws, state, R), true);
     const u = w.log.commands[w.log.commands.length - 1];

@@ -27,7 +27,7 @@ export function updatePipelineState(ws, state, value){   // exported for tests
     // K24 (owner 2026-12-10): a normal start, power-off, emergency or docking ends any stored drive, so a robot switched
     // off and started again never resumes an old Torna in base or Riprendi target.
     if ([STATE.INIT, STATE.ACTIVATE_ROBOT, STATE.POWER_OFF_NUCS, STATE.DOCKED, STATE.RECOVERY_FROM_EMERGENCY].includes(value)) {
-        homeDrive = null; interruptedDrive = null; persistDrives(ws, state);
+        homeDrive = null; interruptedDrive = null; cutStation = null; persistDrives(ws, state);   // R3-11: cutStation too
     }
     // the low-battery return screen and the Pausa lock end at the base, in a pause and at power-off
     // 2026-12-10 (F13): also at an emergency stop and at Start; there the LED stop is sent always (after a page reload
@@ -316,10 +316,13 @@ export const STOP_STT_LAUNCH = 'pkill -INT -f "[r]oslaunch (--wait )?alterego_co
 // K9/A2 (2026-12-10): the speech node stops FIRST. The tour's battery rule may already drive home, and the robot's
 // lines on the way ("Permesso, devo tornare in base", the tired line) must not reach an open microphone while the
 // gesture waits below run (up to 2 x GESTURE_WAIT_S).
+// R3-6 (2026-12-10): go_home comes right after the speech stop, before the gesture waits. Without the speech bridge the
+// tour no longer holds for the robot's speech, and in the waits its DWELL ended and it drove on to the next station.
+// In GO_HOME the tour itself holds for a handshake (K6).
 export const homingCommand = robotName => `${ROS_COMMANDS.SETUP_LOCAL} && ${STOP_STT_LAUNCH} >/dev/null 2>&1; ` +
+    `timeout 5 rostopic pub -1 /${robotName}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: go_home" >/dev/null 2>&1; ` +
     `( ${HANDSHAKE_CLEAR(`/${robotName}`)} ); ` +
-    HOMING_QUIET(`/${robotName}`) +
-    `timeout 5 rostopic pub -1 /${robotName}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: go_home" >/dev/null 2>&1; true`;
+    HOMING_QUIET(`/${robotName}`) + 'true';
 
 // Owner 2026-12-09: from the start of the low-battery return until the base, the lock screen shows it (also when an
 // operator had unlocked the screen; a tap unlocks it again) and Pausa/Riprendi is greyed out (lockPauseOnBatteryHome).
@@ -434,7 +437,8 @@ export async function startPowerMonitor(ws, state, robotName){   // exported for
             }       
 
             // Autonomy tour that went home by itself: dock (outside the battery block: works without a battery reading).
-            if (AUTONOMY.ENABLED && state.pipelineState == STATE.WORK_MODE) await checkTourHome(ws, state, robotName);
+            // R3-7: not while Pausa runs (still WORK_MODE): Pausa's own end check decides (K8).
+            if (AUTONOMY.ENABLED && state.pipelineState == STATE.WORK_MODE && !pauseInProgress) await checkTourHome(ws, state, robotName);
 
         } catch (error) {
             console.error('Error in global timer:', error);
@@ -620,10 +624,14 @@ async function autoStartTour(ws, state, robotName, attemptId, station = null, st
 // nav2points handles target_location inside its subscriber callback for the whole drive, so a new target waits
 // until the current drive ends. Since 2026-11-30 it stops (no retry) when its move_base goal is PREEMPTED or
 // RECALLED. So every command first cancels the move_base goal, waits 2 s (nav2points checks at 1 Hz), then acts.
-// With AUTONOMY.ENABLED the autonomy tour gets "stop" first, so the tour and a direct target never drive together.
+// With AUTONOMY.ENABLED the autonomy tour also gets "stop", so the tour and a direct target never drive together.
 // No single quotes: the same strings must also survive bash -c '...'.
-const NAV_STOP = r => (AUTONOMY.ENABLED ? `timeout 5 rostopic pub -1 ${r}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: stop"; ` : '') +
-    `timeout 5 rostopic pub -1 ${r}/move_base/cancel actionlib_msgs/GoalID "{}"`;
+// R3-8: "rostopic pub -1" stays up about 3 s after it publishes, so the cancel runs in the background, before the tour
+// stop: a drive the tour did not start (nav2points) stops at once. Without the tour the cancel stays in the
+// foreground, so the 2 s wait of "go" starts after it.
+const NAV_CANCEL = r => `timeout 5 rostopic pub -1 ${r}/move_base/cancel actionlib_msgs/GoalID "{}"`;
+const NAV_STOP = r => (AUTONOMY.ENABLED ? `(${NAV_CANCEL(r)} >/dev/null 2>&1 &) ; ` +
+    `timeout 5 rostopic pub -1 ${r}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: stop"` : NAV_CANCEL(r));
 export const navCommands = {
     stop: robotName => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${NAV_STOP(`/${robotName}`)}`,
     go: (robotName, target) => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && ${NAV_STOP(`/${robotName}`)}; ` +
@@ -712,6 +720,7 @@ export async function navigateTo(ws, state, robotName, target, attemptId = newSt
 // Pausa and Interrompi both cancel the goal (nav2points has no pause). Pausa keeps the target for Riprova.
 export async function stopNavigation(ws, state, robotName, mode, attemptId = newStartupAttemptId()) {
     navRun++;   // J2: no tour restart after an operator stop
+    cutStation = null;   // R3-11
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
     cancelTourStart();
     setNav(ws, state, { navMode: mode });
@@ -1216,7 +1225,7 @@ export const HOME_ALERT_AFTER = 3;
 // alignment did not end at the base). The operator is told once, HOME_SUCCEEDED_ALERT_MS after the first SUCCEEDED.
 export const HOME_SUCCEEDED_MS = 30000;
 export const HOME_SUCCEEDED_ALERT_MS = 90000;
-const GOAL_FAILED = [4, 5, 8, 9];
+const GOAL_FAILED = [2, 4, 5, 8, 9];   // R3-7: PREEMPTED (2) too: the newest goal was cancelled and no newer one runs
 // A finished goal drops out of status_list after a while: an empty list keeps the last status seen. Nothing seen yet
 // counts as failed (DockStation never became a goal). After SUCCEEDED (the docking alignment) nothing is resent.
 // The status of the newest goal in a "rostopic echo move_base/status" print: the last "status: N" of status_list.
@@ -1441,6 +1450,12 @@ export async function robotPowerOffClick(ws, state, do_check = true, attemptId =
 let homeRun = 0;   // counts the Home routines started; a stuck one is replaced by the next Torna in base
 let homeDrive = null;   // P5: the Home routine now driving ({run, battery}), for Pausa / Riprendi
 let interruptedDrive = null;   // P5: what Pausa stopped: null | {kind: 'home', battery} | {kind: 'tour', station}
+// R3-11 (owner 2026-12-10): the station the tour was driving to when Pausa cut the drive. Riprendi (and K7) continue
+// there; the K5 station (interruptedDrive) only when the tour was not driving to a station. Owner: this must not
+// survive a webapp restart, so it is kept in memory only (never in persistDrives / state.json) and cleared when used,
+// on Interrompi and at the pipeline-state resets that clear homeDrive.
+let cutStation = null;
+const takeCutStation = () => { const s = cutStation; cutStation = null; return s; };
 // K24 (owner 2026-12-10): both are also kept in the server's page state (state.json), so a page reload neither loses a
 // Torna in base in progress nor the Riprendi target. updatePipelineState clears them at a normal start or stop.
 function persistDrives(ws, state) {
@@ -1450,9 +1465,18 @@ function persistDrives(ws, state) {
 }
 // After a page reload (main.js): a non-battery Torna in base in WORK_MODE waits and docks again (no new DockStation:
 // waitHome resends it if no goal runs); a battery one is restarted by the power monitor. PAUSED: Riprendi's target.
-export function resumeDrivesAfterReload(ws, state, robotName) {
+// R3-4: only the robot's own screen resumes (a second open page would start a second Home routine), and only with the
+// ROS master answering. Not known (base still booting after a power cut) or down: the stored Home is dropped, so the
+// kiosk is never locked under the spinner in an endless Home (K24).
+export async function resumeDrivesAfterReload(ws, state, robotName) {
     if (state.pipelineState == STATE.PAUSED && state.interruptedDrive && !interruptedDrive) interruptedDrive = state.interruptedDrive;
     if (state.pipelineState == STATE.WORK_MODE && state.homeDrive && !state.homeDrive.battery && !homeDrive) {
+        if (!isKioskPage(typeof location === 'undefined' ? null : location)) return;
+        if ((await isRosMasterUp()) !== true) {
+            logStartupEvent(newStartupAttemptId(), 'home.resume_after_reload', { outcome: 'skipped', detail: 'ros_master' });
+            persistDrives(ws, state);   // homeDrive is null here: the stored one is cleared
+            return;
+        }
         logStartupEvent(newStartupAttemptId(), 'home.resume_after_reload', {});
         robotHomeClick(ws, state, robotName, { sendDock: false });
     }
@@ -1594,7 +1618,7 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
     const drive = interruptedDrive; interruptedDrive = null; persistDrives(ws, state);
     logStartupEvent(attemptId, 'resume.drive', { detail: JSON.stringify(drive) });
     if (drive && drive.kind === 'home') { if (!drive.battery) homeAndShow(ws, state, robotName); }
-    else autoStartTour(ws, state, robotName, attemptId, drive && drive.station);   // IDLE after the relaunch
+    else autoStartTour(ws, state, robotName, attemptId, takeCutStation() || (drive && drive.station));   // IDLE after the relaunch; R3-11
     return true;
     } finally {
         showLoading(false);
@@ -1635,11 +1659,15 @@ export async function pauseProcedures(ws, state, robotName) {
     // K5 (owner 2026-12-10): the base stops FIRST, then the station is read (localization, see nextStation).
     const wasTour = AUTONOMY.ENABLED && !homeDrive && state.startMode === 'tour';
     interruptedDrive = homeDrive ? { kind: 'home', battery: homeDrive.battery } : null;
+    // R3-11: the station the tour was driving to, from the last tour/status read (in memory: no delay before the stop;
+    // after the stop the tour says STOPPED). Not in DWELL (at the station: K5 gives the next one) or GO_HOME.
+    const lt = lastTourStatus;
+    cutStation = wasTour && lt && ['NAVIGATING', 'PAUSED', 'RETRY'].includes(lt.state) && routeAfter(lt.station) ? lt.station : null;
     homeRun++; homeDrive = null;   // P11: a Home routine still waiting stops
     sendCommand(navCommands.stop(robotName), { attemptId, stage: 'nav_stop' });   // tour stop + move_base cancel
     if (wasTour) { const station = await stationFromPose(robotName); if (station) interruptedDrive = { kind: 'tour', station }; }
     persistDrives(ws, state);
-    logStartupEvent(attemptId, 'pause.drive', { detail: JSON.stringify(interruptedDrive) });
+    logStartupEvent(attemptId, 'pause.drive', { detail: `${JSON.stringify(interruptedDrive)} cut=${cutStation}` });
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
@@ -1669,7 +1697,7 @@ export async function pauseProcedures(ws, state, robotName) {
     // K8 (owner 2026-12-10): a battery return that came due during Pausa wins: Pausa ends as a battery return (screen,
     // LED, Pausa locked, state WORK_MODE). The speech and autonomy nodes are already stopped: the webapp drives home.
     if (batteryWantsHome(state)) {
-        needChargeHandled = true; interruptedDrive = null; persistDrives(ws, state);
+        needChargeHandled = true; interruptedDrive = null; cutStation = null; persistDrives(ws, state);
         lastTourStatus = null;   // the autonomy node is gone: its last status must not send needChargeHome to wait for it
         batteryMonitor.setShouldAutoRestart(true);
         logStartupEvent(attemptId, 'pause.battery_wins', { detail: batteryDetail() });
@@ -1682,8 +1710,10 @@ export async function pauseProcedures(ws, state, robotName) {
         const drive = interruptedDrive; interruptedDrive = null; persistDrives(ws, state);
         logStartupEvent(attemptId, 'pause.failed_drive_restart', { detail: JSON.stringify(drive) });
         if (drive && drive.kind === 'home') { if (drive.battery) needChargeHandled = false; else homeAndShow(ws, state, robotName); }
-        else if (drive && drive.kind === 'tour') autoStartTour(ws, state, robotName, attemptId, drive.station)
-            .then(ok => { if (!ok) navigateTo(ws, state, robotName, drive.station, attemptId); });
+        // R3-3 (owner 2026-12-10): no navigateTo when the tour start fails or is cancelled. Its NAV_STOP, minutes later,
+        // cancelled a Torna in base pressed after the failure popup. A Torna in base also ends this start (cancelTourStart).
+        // R3-11: the station the tour was driving to, else the K5 one.
+        else if ((drive && drive.kind === 'tour') || cutStation) autoStartTour(ws, state, robotName, attemptId, takeCutStation() || drive.station);
         showSyncedPopup(ws, {
             title: 'Pausa non completata',
             text: `Ancora attivi dopo ${(PAUSE_GONE_MS + PAUSE_RETRY_MS) / 1000} s: ${check.alive.join(', ')}. Il robot non è in pausa. Premi di nuovo Pausa, oppure Torna in base.`,

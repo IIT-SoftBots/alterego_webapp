@@ -9,7 +9,7 @@ import { initSettingsPanel, openSettingsPanel, openStatusPanel, openNavPanel } f
 import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, startBatteryCheck, ownPopupAgeMs } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
-import { overrideInitRobotState, restartAuto, startPowerMonitor, resumeDrivesAfterReload } from './workflow.js';
+import { overrideInitRobotState, restartAuto, startPowerMonitor, resumeDrivesAfterReload, updatePipelineState } from './workflow.js';
 import { initActivity } from './activity.js';
 import { initNavigation } from './navigation.js';
 import { initTroubleshoot } from './troubleshoot.js';   // TEST COPY
@@ -108,7 +108,9 @@ async function restoreStateWithoutCleanup() {
         state.pipelineState = STATE.INIT;
         state.isPowered = false;
         if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'stateUpdate', data: { pipelineState: state.pipelineState, isPowered: state.isPowered } }));
+            // R3-4: through updatePipelineState, which also clears the stored drives (K24: no old Home after a restart)
+            updatePipelineState(ws, state, STATE.INIT);
+            ws.send(JSON.stringify({ type: 'stateUpdate', data: { isPowered: state.isPowered } }));
         }
     }
     console.log('Page loaded without cleanup. ROS running:', masterUp, 'state:', state.pipelineState);
