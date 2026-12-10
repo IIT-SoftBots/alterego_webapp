@@ -1170,7 +1170,7 @@ export async function waitHome(ws, robotName, run, now = () => Date.now(), sleep
         let status = null;
         try { status = lastGoalStatus(await getTopicValue(`/${robotName}/move_base/status`)); } catch (e) { /* no reading */ }
         if (status !== null) seen = status;
-        failedSince = seen === null || GOAL_FAILED.includes(seen) ? (failedSince ?? now()) : null;
+        failedSince = seen === null || GOAL_FAILED.includes(seen) ? (failedSince === null ? now() : failedSince) : null;
         if (failedSince !== null && now() - failedSince >= HOME_RESEND_MS && run === homeRun) {
             resends++; failedSince = null;
             logStartupEvent(newStartupAttemptId(), 'home.resend', { detail: `status=${status} n=${resends}` });
