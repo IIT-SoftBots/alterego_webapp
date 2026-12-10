@@ -308,11 +308,9 @@ async function testLowBatteryShutdownLogged() {
     // Owner 2026-12-10 (P6, F11): the base line BEFORE stopRobotMovement (its stopAudio kills text2speech).
     const firstKill = log.order.findIndex(c => typeof c === 'string' && c.includes('rosnode kill'));
     assert.ok(line >= 0 && firstKill > line, `base line ${line} before the first node stop ${firstKill}`);
-    // owner 2026-12-09: the base line through the voice node; not confirmed spoken (the fake has no output) ->
-    // fallback, the old periodic say_tired node; the online alterego_say_tired launch is gone
-    assert.ok(has(log.launches, /rosrun alterego_adjust_docking say_tired\.py/), 'fallback: periodic announcement');
-    assert.ok(log.events.some(e => e.event === 'battery.base_line_fallback'));
-    assert.ok(!has(log.launches, /launch_say_tired/));
+    // K23: no confirmed end (the fake has no output) is not "no voice node": no second line, no say_tired.py
+    assert.ok(!has(log.launches, /say_tired/), 'no old fallback');
+    assert.ok(!log.events.some(e => e.event === 'battery.base_line_fallback'));
     const begin = log.events.find(e => e.event === 'shutdown.begin');
     assert.equal(begin && begin.id, auto.id, 'power-off uses the same attemptId');
 }

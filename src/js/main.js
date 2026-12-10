@@ -9,7 +9,7 @@ import { initSettingsPanel, openSettingsPanel, openStatusPanel, openNavPanel } f
 import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, startBatteryCheck, ownPopupAgeMs } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
-import { overrideInitRobotState, restartAuto, startPowerMonitor } from './workflow.js';
+import { overrideInitRobotState, restartAuto, startPowerMonitor, resumeDrivesAfterReload } from './workflow.js';
 import { initActivity } from './activity.js';
 import { initNavigation } from './navigation.js';
 import { initTroubleshoot } from './troubleshoot.js';   // TEST COPY
@@ -199,6 +199,7 @@ async function initApp() {
         // "rosnode kill -a && killall -9 rosmaster" on EVERY page load (it switched the robot off).
         // Here the page only reads the saved state and does not send any command.
         await restoreStateWithoutCleanup();
+        resumeDrivesAfterReload(ws, state, robotName);   // K24
     }
 
     // Aggiorna l'interfaccia utente 
