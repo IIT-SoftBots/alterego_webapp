@@ -113,7 +113,7 @@ async function onRestartSpeech() {
         icon: 'warning', showCancelButton: true, confirmButtonText: 'OK'
     });
     if (!ok) return;
-    const ready = await restartSpeech(ws, robotName);
+    const ready = await restartSpeech(ws, robotName, state);
     await showSyncedPopup(ws, ready
         ? { title: 'Speech ready', text: 'Speech recognition and synthesis are running.', icon: 'success', timer: 3000, showConfirmButton: false }
         : { title: 'Speech not ready', text: 'See Settings > Generale > Startup log.', icon: 'error' });

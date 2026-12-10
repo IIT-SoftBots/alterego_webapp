@@ -77,8 +77,11 @@ export function updateUI(state) {
             secondBtn.disabled = false;        
             updateMainBtn('pause');
             if (mainBtn.disabled) mainBtn.innerHTML = '<i class="fas fa-pause"></i><span>Pausa</span>' +
-                '<small class="btn-sub">Batteria scarica: il robot torna alla base</small>';
-            updateSecondBtn(state.startMode === 'static' || state.startMode === 'balance' ? 'power_off' : 'home');
+                '<small class="btn-sub">Batteria scarica: il robot va a ricaricarsi</small>';   // owner 2026-12-10
+            const second = state.startMode === 'static' || state.startMode === 'balance' ? 'power_off' : 'home';
+            updateSecondBtn(second);
+            if (mainBtn.disabled && second === 'home') secondBtn.innerHTML +=
+                '<small class="btn-sub">Il robot va a ricaricarsi</small>';
             break;
         case STATE.PAUSED:
             mainBtn.disabled = false;        

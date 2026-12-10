@@ -14,7 +14,7 @@ function anyCommand(name, known = {}) {
 const EVENT_RE = /^([a-z]+\.)?[a-z_]{2,40}$/;  // server whitelist in src/webapp.js
 
 async function loadWorkflow({ globals = {}, present, masterUp = true, onLaunch = () => {}, battery = {}, settings = {}, autonomy = false, tourOut = { value: '' }, stuck = new Set(), dockingOk = true,
-    waitReply = () => 'data: "{\\"state\\": \\"NAVIGATING\\"}"' }) {
+    waitReply = () => 'data: "{\\"state\\": \\"NAVIGATING\\"}"', api = {} }) {
     const log = { launches: [], events: [], popups: [], order: [], commands: [], calls: [] };
     // headIdle false: the tests written before the head controller keep face_tracking.launch (testHeadStack covers ON).
     const cfg = { autoShutdownOnDock: true, headMotion: true, headIdle: false, gestures: true, ...settings };
@@ -24,7 +24,7 @@ async function loadWorkflow({ globals = {}, present, masterUp = true, onLaunch =
         return { ready: missing.length === 0, missing };
     };
     // rosnode kill removes the named nodes (except the stuck ones), like the real graph.
-    const kills = cmd => { for (const m of cmd.matchAll(/rosnode kill ([^;&]+)/g)) {
+    const kills = cmd => { for (const m of String(cmd).matchAll(/rosnode kill ([^;&]+)/g)) {
         for (const n of m[1].trim().split(/\s+/)) if (!stuck.has(n)) present.delete(n); } };
     const waitForNodesGone = async (nodes, pattern) => {
         log.order.push('gone_check'); log.goneChecks = (log.goneChecks || []).concat([pattern]);
@@ -46,8 +46,10 @@ async function loadWorkflow({ globals = {}, present, masterUp = true, onLaunch =
             waitForPowerAlertTrigger: async () => true,
             showSyncedPopup: async (_ws, p) => { log.popups.push(p.title); return true; },
             targetReachedCheck: async () => true, checkNodeStatus: async () => true,
+            getTopicValue: async () => (globals.moveBaseStatus ? globals.moveBaseStatus() : ''),
             pingRemoteComputer: async () => true, waitForNodes, waitForNodesGone,
-            isRosMasterUp: async () => { log.calls.push('master_check'); return masterUp; }
+            isRosMasterUp: async () => { log.calls.push('master_check'); return masterUp; },
+            ...api
         },
         './batterymonitor.js': { batteryMonitor: {
             updateFSMState() {}, timerIsSet: () => false, getState: () => 0,
@@ -303,7 +305,9 @@ async function testLowBatteryShutdownLogged() {
     assert.match(auto.detail, /^reason=low_battery_docked level=12 age_ms=800 /);
     assert.ok(auto.detail.length <= 160);
     const line = log.order.findIndex(c => typeof c === 'string' && c.includes('Ho le batterie scariche'));
-    assert.ok(log.order.indexOf('shutdown.auto') < line, 'logged before the base line');
+    // Owner 2026-12-10 (P6, F11): the base line BEFORE stopRobotMovement (its stopAudio kills text2speech).
+    const firstKill = log.order.findIndex(c => typeof c === 'string' && c.includes('rosnode kill'));
+    assert.ok(line >= 0 && firstKill > line, `base line ${line} before the first node stop ${firstKill}`);
     // owner 2026-12-09: the base line through the voice node; not confirmed spoken (the fake has no output) ->
     // fallback, the old periodic say_tired node; the online alterego_say_tired launch is gone
     assert.ok(has(log.launches, /rosrun alterego_adjust_docking say_tired\.py/), 'fallback: periodic announcement');
@@ -373,7 +377,7 @@ async function testHeadStack() {
     assert.ok(vision(w, /&& bash HS vision-start$/), 'vision: attention + gesture server, no standalone behaviour');
     assert.ok(!vision(w, /launch_face$/), 'no face_tracker (second head writer)');
     assert.ok(vision(w, /FACE_RECOGNITION_LOG/), 'face_recognition alone');
-    assert.ok(vision(w, /autonomy\.launch .*enable_head_sorry:=true enable_head_idle_looks:=true/), 'autonomy head flags on');
+    assert.ok(vision(w, /autonomy\.launch .*enable_head_sorry:=false enable_head_idle_looks:=true/), 'idle looks on; head "no"/"sorry" always off (owner 2026-12-10, P8)');
     // Balance start: no autonomy node, the standalone idle-look node runs.
     w = await loadWorkflow({ present: up(), autonomy: true, settings: ON });
     assert.equal(await w.wf.robotPowerOnClick({ send() {} }, { pipelineState: 0 }, R, 'a', 'balance'), true);
@@ -685,21 +689,23 @@ async function testBatteryTiredLine() {
     await waitFor(() => has(w.log.commands, /target_location.*DOCK_STATION/));
     const order = w.log.order;
     const line = order.findIndex(c => typeof c === 'string' && c.includes(`ego_speech std_msgs/String "it-it|NONE|${w.wf.TIRED_LINE}"`));
-    const cancel = order.findIndex(c => typeof c === 'string' && c.includes('handshake_cancel'));
+    const cancel = order.findIndex(c => typeof c === 'string' && c.includes('gesture_status'));   // 2026-12-10: wait, never abort
     const firstKill = order.findIndex(c => typeof c === 'string' && /rosnode kill|STOP_|tour\/command/.test(c));
     const dock = order.findIndex(c => typeof c === 'string' && /target_location.*DOCK_STATION/.test(c));
     assert.ok(cancel >= 0 && line >= 0, 'cancel and line sent');
     assert.ok(cancel <= line && line < dock && (firstKill < 0 || line < firstKill), `order cancel ${cancel} line ${line} kill ${firstKill} dock ${dock}`);
     const cmd = order[line];
-    assert.ok(cmd.indexOf('handshake_cancel') < cmd.indexOf('handshake_status') && cmd.indexOf('handshake_status') < cmd.indexOf('ego_speech'), 'arm first, then the line');
+    assert.ok(cmd.indexOf('gesture_status') >= 0 && cmd.indexOf('gesture_status') < cmd.indexOf('ego_speech'), 'arm first, then the line');
+    assert.ok(!order.some(c => typeof c === 'string' && c.includes('handshake_cancel')), 'the handshake is never aborted');
     assert.ok(cmd.includes('"it-it|NONE|(EOS)"') && cmd.includes('grep -qx /robot_adriano/text2speech'), 'EOS and the no-TTS skip');
     assert.ok(cmd.includes('say_tired_spoken'), 'no second tired sentence');
     assert.ok(!cmd.includes("'"), 'no single quote');
     assert.ok(w.log.events.some(e => e.event === 'battery.tired_line' && e.detail === 'tired_line=spoken'), 'logged');
     assert.equal(w.wf.TIRED_LINE, 'Sono stanco, torno alla mia base.');
     const go = w.wf.navCommands.go(R, 'Mostra1');
-    assert.ok(go.indexOf('handshake_cancel') >= 0 && go.indexOf('handshake_status') < go.indexOf('target_location'), 'target waits for the arm');
-    assert.ok(w.wf.navCommands.unstuck(R, 'Mostra1').indexOf('handshake_status') < w.wf.navCommands.unstuck(R, 'Mostra1').indexOf('target_location'));
+    assert.ok(go.indexOf('gesture_status') >= 0 && go.indexOf('gesture_status') < go.indexOf('target_location'), 'target waits for the arm');
+    const un = w.wf.navCommands.unstuck(R, 'Mostra1');
+    assert.ok(un.indexOf('gesture_status') >= 0 && un.indexOf('gesture_status') < un.indexOf('target_location'));
     assert.ok(!go.includes("'"));
 }
 

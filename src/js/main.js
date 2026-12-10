@@ -9,7 +9,7 @@ import { initSettingsPanel, openSettingsPanel, openStatusPanel, openNavPanel } f
 import { getRobotName, isBaseReady, sendCommand, showSyncedPopup, startBatteryCheck, ownPopupAgeMs } from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { LAUNCH_COMMANDS, ROS_COMMANDS, STATE , initializeConfig } from './constants.js';
-import { overrideInitRobotState, restartAuto } from './workflow.js';
+import { overrideInitRobotState, restartAuto, startPowerMonitor } from './workflow.js';
 import { initActivity } from './activity.js';
 import { initNavigation } from './navigation.js';
 import { initTroubleshoot } from './troubleshoot.js';   // TEST COPY
@@ -223,6 +223,9 @@ async function initApp() {
             batteryMonitor.start(ws, state.pipelineState);
             // Start checking battery
             startBatteryCheck(robotName);
+            // F18 (2026-12-10): a reload while the robot works left no low-battery check (only Start started it).
+            if ([STATE.WORK_MODE, STATE.PAUSED, STATE.STAND_UP, STATE.ACTIVATE_ROBOT].includes(state.pipelineState))
+                startPowerMonitor(ws, state, robotName);
         }
         await new Promise(r => setTimeout(r, 2000));
     }

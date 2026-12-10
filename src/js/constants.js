@@ -133,7 +133,7 @@ export const AUTONOMY = {
     ARGS: 'proactivity_url:=http://10.70.114.3:3337/proxy/proactivity enable_engagement:=true ' +
           'proactivity_response_field:=answer proactivity_language_uppercase:=true ' +
           'proactivity_context_intent:=true enable_visitor_range:=true handshake_distance_m:=1.5 ' +
-          'enable_tour:=true engage_idle_s:=4.0 tour_engage_while_moving:=true tour_ask_way:=true ' +
+          'enable_tour:=true engage_idle_s:=4.0 tour_engage_while_moving:=false tour_ask_way:=true ' +
           'tour_ask_way_scan:=true proactivity_languages:=it,en,es regreet:=true reply_window_s:=15.0 ' +
           'cooldown_s:=15.0 enable_base_follow:=false ' +
           'social_camera_frame:=zed_left_672x376 tour_go_home:=true enable_say_tired:=true ' +
@@ -192,7 +192,9 @@ export function updateLaunchCommands() {
     LAUNCH_COMMANDS.STT2 = toLaunchLog('stt', (AUTONOMY.ENABLED ? 'ADRIANO_AUTONOMY_BRIDGE=1 ' : '') + (SOUND_DIRECTION.ENABLED ? 'ADRIANO_RAW_DOA=1 ' : '') + 'roslaunch --wait alterego_conversation speech2text_multilang.launch');
     LAUNCH_COMMANDS.TTS = toLaunchLog('tts', 'roslaunch --wait alterego_text2speech text2speech_prefetch.launch');
     LAUNCH_COMMANDS.SET_VOLUME_FIX = '/home/alterego-vision/AlterEGO_Adriano/set_volume_at_startup.sh';
-    LAUNCH_COMMANDS.KILL_SPEECH = './home/alterego-vision/kill_speech.sh; /home/alterego-vision/kill_speech.sh; rosnode kill /robot_adriano/speech2text /robot_adriano/text2speech';
+    // Owner 2026-12-10: speech2text_multilang.launch has respawn="true": end its roslaunch first (as STOP_STT_LAUNCH in
+    // workflow.js), or roslaunch starts the killed node again in 3 s. The old first path (./home/...) never existed.
+    LAUNCH_COMMANDS.KILL_SPEECH = 'pkill -INT -f "[r]oslaunch (--wait )?alterego_conversation speech2text_multilang"; /home/alterego-vision/kill_speech.sh; rosnode kill /robot_adriano/speech2text /robot_adriano/text2speech';
     LAUNCH_COMMANDS.NAVIGATION = "roslaunch --wait alterego_navigation 'autonomous_nav new.launch'";   // John's map tempio_laser1 (2026-11-23)
     LAUNCH_COMMANDS.SAY_TIRED = 'roslaunch --wait alterego_say_tired say_tired.launch';
     LAUNCH_COMMANDS.SAY_MOVE_OVER = 'roslaunch --wait alterego_adjust_docking say_move_over.launch';

@@ -1,4 +1,4 @@
-import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, checkNodeStatus, pingRemoteComputer, waitForNodes, waitForNodesGone, isRosMasterUp} from './api.js';
+import { sendCommand,sendLocalCommand, getRobotName, initializeIMU, handleDockingMovement, initializeSystem, waitForPowerAlertTrigger, showSyncedPopup, targetReachedCheck, getTopicValue, checkNodeStatus, pingRemoteComputer, waitForNodes, waitForNodesGone, isRosMasterUp} from './api.js';
 import { batteryMonitor } from './batterymonitor.js';
 import { ROS_COMMANDS, LAUNCH_COMMANDS, STATE, AUTONOMY, HEAD_STACK, NAVIGATION_TARGETS, NAVIGATION_POSES } from './constants.js';
 import { showLoading, updateUI } from './utils.js';
@@ -25,7 +25,10 @@ export function updatePipelineState(ws, state, value){   // exported for tests
     batteryMonitor.updateFSMState(state.pipelineState);
     if (value == STATE.WORK_MODE) needChargeHandled = false;   // P0-2 (minimal): Start / Riprendi: checked again
     // the low-battery return screen and the Pausa lock end at the base, in a pause and at power-off
-    if ([STATE.DOCKED, STATE.PAUSED, STATE.INIT, STATE.POWER_OFF_NUCS].includes(value) && batteryHomeActive) {
+    // 2026-12-10 (F13): also at an emergency stop and at Start; there the LED stop is sent always (after a page reload
+    // the flag is false while the blink process may still run).
+    const fresh = [STATE.RECOVERY_FROM_EMERGENCY, STATE.ACTIVATE_ROBOT].includes(value);
+    if ((fresh || [STATE.DOCKED, STATE.PAUSED, STATE.INIT, STATE.POWER_OFF_NUCS].includes(value)) && (batteryHomeActive || fresh)) {
         batteryHomeActive = false; setBatteryHome(false); sendLocalCommand(BATTERY_LED.STOP);
     }
 }
@@ -201,9 +204,14 @@ export async function checkTourHome(ws, state, robotName, now = Date.now()) {
 // Cancel it (gesture_control handshake_cancel: an empty id cancels any) and wait up to 6 s for the arm
 // (handshake_status lowering, aborted or done; latched). No status (no handshake since the manager started) or a
 // finished one: no wait. A shell fragment, no single quotes: it runs on the vision (local) and on the base.
-export const HANDSHAKE_CLEAR = r => `{ timeout 5 rostopic pub -1 ${r}/handshake_cancel std_msgs/String "{}" >/dev/null 2>&1 & } ; ` +
-    `hs_end=$((SECONDS+6)); while [ $SECONDS -lt $hs_end ]; do hs=$(timeout 2 rostopic echo -n1 ${r}/handshake_status 2>/dev/null); ` +
-    `[ -z "$hs" ] && break; echo "$hs" | grep -Eq "lowering|aborted|done" && break; sleep 0.5; done`;
+// Owner 2026-12-10: the handshake is never aborted (bag_gesture_manager refuses a stop while it runs). Wait, at most
+// GESTURE_WAIT_S, until the gesture manager reports no handshake (and, with gestures, no arm gesture) on its latched
+// gesture_status ({"handshake": false, "gesture_active": false, ...}). No status (manager off): no wait.
+const GESTURE_WAIT_S = 15;   // the production handshake: raise, 2 s closed, 2 s open, lower (about 8 s)
+const gestureWait = (r, what) => `hs_end=$((SECONDS+${GESTURE_WAIT_S})); while [ $SECONDS -lt $hs_end ]; do ` +
+    `hs=$(timeout 2 rostopic echo -n1 ${r}/gesture_status 2>/dev/null); [ -z "$hs" ] && break; ` +
+    `echo "$hs" | grep -Eq "(${what}).{0,3}: true" || break; sleep 0.5; done`;
+export const HANDSHAKE_CLEAR = r => gestureWait(r, 'handshake');
 
 // Battery Home by the webapp (owner 2026-12-01): before any node stops, the handshake ends (HANDSHAKE_CLEAR) and the
 // robot says TIRED_LINE, then the Home steps run once the voice is done (finished_speaking, or is_speaking True then
@@ -272,7 +280,8 @@ export async function sayTiredBeforeHome(robotName) {
 // offers), the head holds still (arbiter disarmed, face_tracking auto mode off: applyHeadMotion's switch) and the
 // idle gestures stop (set_idle_gesture false). batteryHomeDrive turns the idle gestures on again after the drive;
 // the head stack is stopped there and starts again, armed, at the next Start.
-export const HOMING_QUIET = r => `(timeout 5 rosservice call ${r}/head_attention/arbiter/enable "data: false" >/dev/null 2>&1 &) ; ` +
+export const HOMING_QUIET = r => `${gestureWait(r, 'handshake|gesture_active')}; ` +   // F10: no idle-off mid-gesture
+    `(timeout 5 rosservice call ${r}/head_attention/arbiter/enable "data: false" >/dev/null 2>&1 &) ; ` +
     `(timeout 5 rostopic pub -1 ${r}/face_tracking/auto_mode_status std_msgs/Bool "data: false" >/dev/null 2>&1 &) ; ` +
     `(timeout 5 rosservice call ${r}/set_idle_gesture "data: false" >/dev/null 2>&1 &) ; `;
 // Owner 2026-12-09: speech2text_multilang.launch has respawn="true" (the node restarts after a crash, 3 per 3 weeks).
@@ -333,6 +342,7 @@ export async function needChargeHome(ws, state, robotName) {
 
 export async function startPowerMonitor(ws, state, robotName){   // exported for tests
     const POLLING_INTERVAL = 1500;
+    stopPowerMonitor();   // F18: also called after a page reload; never two intervals
 
     batteryInterval = setInterval(async () => {
         try {
@@ -436,7 +446,7 @@ export async function startAutonomy(robotName, attemptId, head = false) {
         `timeout 3 rostopic echo -n1 ${r}/move_base/status >/dev/null 2>&1`].join(' && ');
     logStartupEvent(attemptId, 'startup.service', { stage: 'autonomy', outcome: 'dispatched' });
     sendLocalCommand(`${AUTONOMY_SETUP()} && export ROBOT_NAME=${robotName} && ` + waitThen(ready,
-        toLog('autonomy', `roslaunch --wait adriano_autonomy autonomy.launch ${AUTONOMY.ARGS} enable_social_events:=${AUTONOMY.WAVE} enable_head_sorry:=${head} enable_head_idle_looks:=${head}`), 'autonomy'),
+        toLog('autonomy', `roslaunch --wait adriano_autonomy autonomy.launch ${AUTONOMY.ARGS} enable_social_events:=${AUTONOMY.WAVE} enable_head_sorry:=false enable_head_idle_looks:=${head}`), 'autonomy'),
         { attemptId, stage: 'autonomy' });
 
     if (!AUTONOMY.WAVE) return;
@@ -489,7 +499,7 @@ const TOUR_START_POLL_MS = 5000;
 let tourStartEpoch = 0;
 const cancelTourStart = () => { tourStartEpoch++; };
 
-async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => true, onWait = () => {} } = {}) {
+async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => true, onWait = () => {}, station = null } = {}) {
     const epoch = ++tourStartEpoch;   // a newer start ends an older wait: one start loop at a time
     const r = `/${robotName}`;
     stopTour(robotName);   // the two tours must never run together
@@ -508,7 +518,7 @@ async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => tru
         }
         const subscriber = round ? '' : `for i in $(seq 20); do ${hasSubscriber(topic)} && break; sleep 1; done; `;
         const res = await sendLocalCommand(`${AUTONOMY_SETUP()} && ${subscriber}` +
-            `timeout 5 rostopic pub -1 ${topic} std_msgs/String "data: start" >/dev/null 2>&1; sleep 1; ` +
+            `timeout 5 rostopic pub -1 ${topic} std_msgs/String "data: start${station ? ' ' + station : ''}" >/dev/null 2>&1; sleep 1; ` +
             `timeout 3 rostopic echo -n1 ${r}${AUTONOMY.TOUR_STATUS} 2>/dev/null | ${TOUR_STATUS_FILTER}; true`,
             { attemptId, stage: 'autonomy_tour_start' }, true);
         st = parseTourStatus(lastTourStatusLine(res && res.output));   // stdout may carry other lines
@@ -531,6 +541,9 @@ async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => tru
         await new Promise(res => setTimeout(res, 1000));
     }
     const ok = tourStarted(st);
+    // F6 (2026-12-10): a refused "start" stays pending in the tour and fires after the foreign drive. The webapp gave up
+    // and showed a failure, so the tour must not start by itself later: "stop" clears the pending start.
+    if (!ok) sendLocalCommand(`${AUTONOMY_SETUP()} && timeout 5 rostopic pub -1 ${topic} std_msgs/String "data: stop" >/dev/null 2>&1; true`);
     if (waitingSince !== null) logStartupEvent(attemptId, 'tour.wait', { stage: 'autonomy_tour_start', outcome: ok ? 'ended' : 'timeout',
         detail: `${Math.round((Date.now() - waitingSince) / 1000)} s` });
     logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_tour_start', outcome: ok ? 'passed' : 'failed',
@@ -553,17 +566,19 @@ export function tourAutostartSkip(enabled, setting, state, tourStatus, needCharg
 
 // Never throws (it runs detached). It waits for the startup drive (startAutonomyTour); the wait ends on Pausa, Home,
 // Stop, a pipeline state other than WORK_MODE, or the switch turned off.
-async function autoStartTour(ws, state, robotName, attemptId) {
+// station (P5, Riprendi): continue the tour that Pausa interrupted at that station, also with the switch off.
+async function autoStartTour(ws, state, robotName, attemptId, station = null) {
     try {
     const st = AUTONOMY.ENABLED ? await readTourStatus(robotName) : null;
-    const skip = tourAutostartSkip(AUTONOMY.ENABLED, getSetting('tourAutostart'), state, st, batteryMonitor.getNeedCharge());
+    const setting = () => (station ? true : getSetting('tourAutostart'));
+    const skip = tourAutostartSkip(AUTONOMY.ENABLED, setting(), state, st, batteryMonitor.getNeedCharge());
     if (skip) {
         if (AUTONOMY.ENABLED) logStartupEvent(attemptId, 'tour.autostart', { outcome: 'skipped', detail: skip });
         return false;
     }
-    logStartupEvent(attemptId, 'tour.autostart', { outcome: 'dispatched' });
-    const keepWaiting = () => !tourAutostartSkip(true, getSetting('tourAutostart'), state, null, batteryMonitor.getNeedCharge());
-    const ok = await startAutonomyTour(robotName, attemptId, { keepWaiting });
+    logStartupEvent(attemptId, 'tour.autostart', { outcome: 'dispatched', detail: station ? `station=${station}` : '' });
+    const keepWaiting = () => !tourAutostartSkip(true, setting(), state, null, batteryMonitor.getNeedCharge());
+    const ok = await startAutonomyTour(robotName, attemptId, { keepWaiting, station });
     if (ok) setStartMode(ws, state, 'tour');
     logStartupEvent(attemptId, 'tour.autostart', { outcome: ok ? 'passed' : ok === null ? 'cancelled' : 'failed' });
     return !!ok;
@@ -854,8 +869,13 @@ export function startBreathNow(robotName) {
 }
 
 // Settings > Comunicazione "Restart speech": stop both speech nodes, launch both, wait until both run.
-export async function restartSpeech(ws, robotName) {
+export async function restartSpeech(ws, robotName, state) {
     const attemptId = newStartupAttemptId();
+    // Owner 2026-12-10 (P4): only while working, never on the low-battery return (STT is off on purpose then).
+    if (state && (state.pipelineState != STATE.WORK_MODE || batteryHomeActive)) {
+        logStartupEvent(attemptId, 'speech.restart', { outcome: 'skipped', detail: `state=${state.pipelineState} battery_home=${batteryHomeActive}` });
+        return false;
+    }
     logStartupEvent(attemptId, 'speech.restart', { outcome: 'dispatched' });
     showLoading(true);
     try {
@@ -1123,11 +1143,47 @@ export async function stopRobotMovement(ws, robotName){
     return true;
 }
 
-export async function goHomeProcedures(ws, robotName, sendDock = true, battery = false) {
+export const dockCommand = robotName => `${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`;
+
+// Owner 2026-12-10 (P11): "the robot should eventually reach home, so no one-off solutions". Until goal_reached is True,
+// a move_base goal that ended ABORTED, REJECTED, RECALLED or LOST, and stays so for HOME_RESEND_MS (nav2points may
+// retry by itself first), gets DockStation again. SUCCEEDED (3) never does: the docking alignment runs after it.
+// The wait ends only when a later Home, Pausa, Power Off or emergency bumps homeRun. The operator is told once,
+// after HOME_ALERT_AFTER resends; the robot keeps trying.
+export const HOME_RESEND_MS = 15000;
+export const HOME_ALERT_AFTER = 3;
+const GOAL_FAILED = [4, 5, 8, 9];
+// The status of the newest goal in a "rostopic echo move_base/status" print: the last "status: N" of status_list.
+// ponytail: last listed = newest (actionlib appends); compare goal_id stamps if that ever proves wrong.
+export function lastGoalStatus(out) {
+    const m = [...String(out || '').matchAll(/^\s*status:\s*(\d+)\s*$/gm)];
+    return m.length ? Number(m[m.length - 1][1]) : null;
+}
+export async function waitHome(ws, robotName, run, now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms))) {
+    let failedSince = null, resends = 0;
+    while (run === homeRun) {
+        if (await targetReachedCheck(robotName)) return true;
+        let status = null;
+        try { status = lastGoalStatus(await getTopicValue(`/${robotName}/move_base/status`)); } catch (e) { /* no reading */ }
+        failedSince = GOAL_FAILED.includes(status) ? (failedSince ?? now()) : null;
+        if (failedSince !== null && now() - failedSince >= HOME_RESEND_MS && run === homeRun) {
+            resends++; failedSince = null;
+            logStartupEvent(newStartupAttemptId(), 'home.resend', { detail: `status=${status} n=${resends}` });
+            sendCommand(dockCommand(robotName));
+            if (resends === HOME_ALERT_AFTER) showSyncedPopup(ws, { title: 'Ritorno alla base difficile',
+                text: `La navigazione ha fallito ${resends} volte. Il robot riprova da solo: controlla che la strada sia libera.`, icon: 'warning' });
+        }
+        await sleep(2000);
+    }
+    logStartupEvent(newStartupAttemptId(), 'home.wait_ended', { detail: `run=${run} newest=${homeRun} resends=${resends}` });
+    return false;
+}
+
+export async function goHomeProcedures(ws, robotName, sendDock = true, battery = false, run = homeRun) {
 
     // No drive with the arm out (HANDSHAKE_CLEAR). After sayTiredBeforeHome the status is final: no wait.
     await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} )`, null, true);
-    if (battery && AUTONOMY.ENABLED) return batteryHomeDrive(robotName, sendDock);
+    if (battery && AUTONOMY.ENABLED) return batteryHomeDrive(ws, robotName, sendDock, run);
 
     // Send Home
     await stopAutonomy(robotName, true);   // tour stop + engagement off; the node stays for the pose restore
@@ -1144,20 +1200,15 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
     
     // Navigation from current position to home room
     // sendDock false: the autonomy tour already published DockStation (its own return home); never a second one.
-    if (sendDock) sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`);  // Doubled to be sure
+    if (sendDock) sendCommand(dockCommand(robotName));  // Doubled to be sure
     await new Promise(r => setTimeout(r, 4000));
     await stopAutonomy(robotName);   // now the node, the detector and their roslaunch parents (pose restored 0.4 s after DockStation)
 
     sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ${LAUNCH_COMMANDS.SAY_MOVE_OVER}`);
     await new Promise(r => setTimeout(r, 1000));
 
-    // Alignment to charging station within fwdDistance distance (in meters)
-    var targetReached = false;
-    do {
-        targetReached = await targetReachedCheck(robotName);
-        await new Promise(r => setTimeout(r, 2000));
-    }
-    while (!targetReached);
+    // Until the base is reached (P11: DockStation again after a failed drive; ends on Pausa, Power Off, emergency)
+    await waitHome(ws, robotName, run);
 /*
     var approachActive = true;
     do {
@@ -1175,12 +1226,12 @@ export async function goHomeProcedures(ws, robotName, sendDock = true, battery =
 // (asks to pass, head straight / face while speaking) and the head stack stay until the dock drive ends; STT is off
 // (homingCommand, repeated here for the tour-HOME path). Then the same stops as the Home button, before the docking.
 // The manual Home button keeps the old order (owner's rules name the battery go-home only).
-async function batteryHomeDrive(robotName, sendDock) {
+async function batteryHomeDrive(ws, robotName, sendDock, run) {
     const local = `${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && `;
     sendLocalCommand(local + STOP_STT_LAUNCH);
-    if (sendDock) sendCommand(`${ROS_COMMANDS.SETUP} && export ROBOT_NAME=${robotName} && rostopic pub -1 /${robotName}/target_location std_msgs/String "data: '${LAUNCH_COMMANDS.DOCK_STATION}'"`);
+    if (sendDock) sendCommand(dockCommand(robotName));
     logStartupEvent(newStartupAttemptId(), 'battery.homing_drive', { detail: `send_dock=${sendDock}` });
-    while (!(await targetReachedCheck(robotName))) await new Promise(r => setTimeout(r, 2000));
+    if (!(await waitHome(ws, robotName, run))) return 0.0;   // superseded: the newer routine (or Pausa/Power Off) owns it
     await stopAutonomy(robotName);   // "stop" ends homing, then the node and the detector
     const headStopped = stopHead(robotName);
     sendLocalCommand(local + `rosnode kill /${robotName}${LAUNCH_COMMANDS.STOP_FACE_RECOGNITION} /${robotName}${LAUNCH_COMMANDS.STOP_FACE_TRACKING}`);
@@ -1281,6 +1332,7 @@ export async function robotPowerOnClick(ws, state, robotName, attemptId = newSta
 export async function robotPowerOffClick(ws, state, do_check = true, attemptId = newStartupAttemptId()) {
 
     logStartupEvent(attemptId, 'shutdown.begin', { pipelineState: state.pipelineState, doCheck: do_check });
+    homeRun++; homeDrive = null;   // P11: a Home routine still waiting stops
     if (state.startFailed) setStartFailed(ws, state, false);
     // Stop Robot to Power Off
     if (do_check) {
@@ -1307,9 +1359,12 @@ export async function robotPowerOffClick(ws, state, do_check = true, attemptId =
 // the autonomy tour's own return home (checkTourHome). The webapp never starts a go-home at the end of a tour:
 // with AUTONOMY.ENABLED the final return belongs to the autonomy tour program (owner, 2026-11-30).
 let homeRun = 0;   // counts the Home routines started; a stuck one is replaced by the next Torna in base
+let homeDrive = null;   // P5: the Home routine now driving ({run, battery}), for Pausa / Riprendi
+let interruptedDrive = null;   // P5: what Pausa stopped: null | {kind: 'home', battery} | {kind: 'tour', station}
 export async function robotHomeClick(ws, state, robotName, { sendDock = true, battery = false } = {}) {
     if (!(await masterReadyOrReset(ws, state, newStartupAttemptId(), 'home'))) return false;
     const run = ++homeRun;
+    homeDrive = { run, battery };
     cancelTourStart();   // a waiting tour start sends no further "start"
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
@@ -1317,7 +1372,8 @@ export async function robotHomeClick(ws, state, robotName, { sendDock = true, ba
     showLoading(!batteryHomeActive);
 
     // Send Home
-    const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery);
+    const fwdDistance = await goHomeProcedures(ws, robotName, sendDock, battery, run);
+    if (homeDrive && homeDrive.run === run) homeDrive = null;   // arrived (or stopped): no longer driving
     if (run !== homeRun) {   // a later Torna in base took over (this one was stuck): only the newest one docks
         logStartupEvent(newStartupAttemptId(), 'home.superseded', { detail: `run=${run} newest=${homeRun}` });
         return false;
@@ -1415,8 +1471,11 @@ export async function restartFromPauseProcedures(ws, state, robotName) {
     // Notify next workflow state
     updatePipelineState(ws, state, STATE.WORK_MODE);
     logStartupEvent(attemptId, 'resume.complete', { pipelineState: state.pipelineState });
-    // Pausa killed the autonomy node: the relaunched tour is IDLE, so it runs again (switch on). Not awaited.
-    autoStartTour(ws, state, robotName, attemptId);
+    // P5: continue the drive Pausa interrupted. Not awaited.
+    const drive = interruptedDrive; interruptedDrive = null;
+    logStartupEvent(attemptId, 'resume.drive', { detail: JSON.stringify(drive) });
+    if (drive && drive.kind === 'home') { if (!drive.battery) homeAndShow(ws, state, robotName); }
+    else autoStartTour(ws, state, robotName, attemptId, drive && drive.station);   // IDLE after the relaunch
     return true;
     } finally {
         showLoading(false);
@@ -1449,6 +1508,16 @@ export async function pauseProcedures(ws, state, robotName) {
         { attemptId, stage: 'kill_speech' });
     killSpeech();
     cancelTourStart();   // a waiting tour start sends no further "start"
+    // Owner 2026-12-10 (P5): Pausa stops every drive and remembers it; Riprendi continues it. A Home drive: home again
+    // (the low-battery one is restarted by the power monitor in WORK_MODE). A tour: the same station. Nothing else
+    // (the startup drive): the autostart, which starts at Mostra1.
+    const tourNow = AUTONOMY.ENABLED && !homeDrive ? await readTourStatus(robotName) : null;
+    interruptedDrive = homeDrive ? { kind: 'home', battery: homeDrive.battery }
+        : tourNow && ['NAVIGATING', 'PAUSED', 'RETRY', 'DWELL'].includes(tourNow.state) && tourNow.station
+            ? { kind: 'tour', station: tourNow.station } : null;
+    homeRun++; homeDrive = null;   // P11: a Home routine still waiting stops
+    sendCommand(navCommands.stop(robotName), { attemptId, stage: 'nav_stop' });   // tour stop + move_base cancel
+    logStartupEvent(attemptId, 'pause.drive', { detail: JSON.stringify(interruptedDrive) });
     if (state.startMode === 'tour') { stopTour(robotName); setStartMode(ws, state, 'full'); }
 
     showLoading(true);
@@ -1503,7 +1572,6 @@ async function lowBatteryAtBase(ws, state, robotName) {
     const auto = getSetting('autoShutdownOnDock');
     logStartupEvent(attemptId, auto ? 'shutdown.auto' : 'shutdown.auto_skipped',
         { detail: `${auto ? 'reason=low_battery_docked' : 'setting=off'} ${batteryDetail()}` });
-    await sayBaseLine(robotName);   // owner 2026-12-09: the line plays BEFORE the power-off countdown
     if (auto) {
         await new Promise(r => setTimeout(r, 15000));
         robotPowerOffClick(ws, state, false, attemptId);
@@ -1511,7 +1579,10 @@ async function lowBatteryAtBase(ws, state, robotName) {
 }
 
 export async function dockingProcedures(ws, state, maxLinDistance, robotName) {
-    
+    // Owner 2026-12-10 (P6, F11): the base line BEFORE stopRobotMovement, whose stopAudio kills text2speech ~12 s later.
+    const low = maxLinDistance == 0.0 && batteryMonitor.getBatteryLevel() < 20;
+    if (low) await sayBaseLine(robotName);
+
     // Kill all movement
     stopRobotMovement(ws, robotName);
 
@@ -1520,7 +1591,7 @@ export async function dockingProcedures(ws, state, maxLinDistance, robotName) {
     // 2026-12-09 16:05: the forward docking failed (two Home routines collided) and the routine returned here, so the
     // robot at the base with 12 % battery never said the base line nor powered off. The low-battery block runs anyway.
     if (!forwardComplete) logStartupEvent(newStartupAttemptId(), 'docking.forward_failed', { detail: batteryDetail() });
-    if (maxLinDistance == 0.0) await lowBatteryAtBase(ws, state, robotName);
+    if (low) await lowBatteryAtBase(ws, state, robotName);
     if (!forwardComplete) return false;
 
     // Notify next workflow state
@@ -1576,6 +1647,7 @@ export async function restartAuto(ws, state, robotName) {
 
 export async function emergencyButtonPressed(ws, state, robotName) {
     cancelTourStart();   // a waiting tour start sends no further "start"
+    homeRun++; homeDrive = null;   // P11: a Home routine still waiting stops
     // Triggered when power_alert = true
 
     // Deactivate Robot
