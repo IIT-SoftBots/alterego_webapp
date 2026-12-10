@@ -209,8 +209,10 @@ export async function checkTourHome(ws, state, robotName, now = Date.now()) {
 // gesture_status ({"handshake": false, "gesture_active": false, ...}). No status (manager off): no wait.
 const GESTURE_WAIT_S = 15;   // the production handshake: raise, 2 s closed, 2 s open, lower (about 8 s)
 const gestureWait = (r, what) => `hs_end=$((SECONDS+${GESTURE_WAIT_S})); while [ $SECONDS -lt $hs_end ]; do ` +
-    `hs=$(timeout 2 rostopic echo -n1 ${r}/gesture_status 2>/dev/null); [ -z "$hs" ] && break; ` +
-    `echo "$hs" | grep -Eq "(${what}).{0,3}: true" || break; sleep 0.5; done`;
+    `hs=$(timeout 2 rostopic echo -n1 ${r}/gesture_status 2>/dev/null | tr -d "[:space:]\\\\"); [ -z "$hs" ] && break; ` +
+    `echo "$hs" | grep -Eq "(${what}).?:true" || break; sleep 0.5; done`;
+// Measured 2026-12-10: rostopic echo wraps the status JSON over 3 lines (a wrap can split "handshake": true), so all
+// whitespace and the YAML escapes are removed first: {"handshake":true,...} on one line.
 export const HANDSHAKE_CLEAR = r => gestureWait(r, 'handshake');
 
 // Battery Home by the webapp (owner 2026-12-01): before any node stops, the handshake ends (HANDSHAKE_CLEAR) and the
@@ -543,7 +545,7 @@ async function startAutonomyTour(robotName, attemptId, { keepWaiting = () => tru
     const ok = tourStarted(st);
     // F6 (2026-12-10): a refused "start" stays pending in the tour and fires after the foreign drive. The webapp gave up
     // and showed a failure, so the tour must not start by itself later: "stop" clears the pending start.
-    if (!ok) sendLocalCommand(`${AUTONOMY_SETUP()} && timeout 5 rostopic pub -1 ${topic} std_msgs/String "data: stop" >/dev/null 2>&1; true`);
+    if (!ok && st && st.reason === TOUR_REFUSED_GOAL) sendLocalCommand(`${AUTONOMY_SETUP()} && timeout 5 rostopic pub -1 ${topic} std_msgs/String "data: stop" >/dev/null 2>&1; true`);
     if (waitingSince !== null) logStartupEvent(attemptId, 'tour.wait', { stage: 'autonomy_tour_start', outcome: ok ? 'ended' : 'timeout',
         detail: `${Math.round((Date.now() - waitingSince) / 1000)} s` });
     logStartupEvent(attemptId, 'tour.check', { stage: 'autonomy_tour_start', outcome: ok ? 'passed' : 'failed',
@@ -1153,6 +1155,8 @@ export const dockCommand = robotName => `${ROS_COMMANDS.SETUP} && export ROBOT_N
 export const HOME_RESEND_MS = 15000;
 export const HOME_ALERT_AFTER = 3;
 const GOAL_FAILED = [4, 5, 8, 9];
+// A finished goal drops out of status_list after a while: an empty list keeps the last status seen. Nothing seen yet
+// counts as failed (DockStation never became a goal). After SUCCEEDED (the docking alignment) nothing is resent.
 // The status of the newest goal in a "rostopic echo move_base/status" print: the last "status: N" of status_list.
 // ponytail: last listed = newest (actionlib appends); compare goal_id stamps if that ever proves wrong.
 export function lastGoalStatus(out) {
@@ -1160,12 +1164,13 @@ export function lastGoalStatus(out) {
     return m.length ? Number(m[m.length - 1][1]) : null;
 }
 export async function waitHome(ws, robotName, run, now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms))) {
-    let failedSince = null, resends = 0;
+    let failedSince = null, resends = 0, seen = null;
     while (run === homeRun) {
         if (await targetReachedCheck(robotName)) return true;
         let status = null;
         try { status = lastGoalStatus(await getTopicValue(`/${robotName}/move_base/status`)); } catch (e) { /* no reading */ }
-        failedSince = GOAL_FAILED.includes(status) ? (failedSince ?? now()) : null;
+        if (status !== null) seen = status;
+        failedSince = seen === null || GOAL_FAILED.includes(seen) ? (failedSince ?? now()) : null;
         if (failedSince !== null && now() - failedSince >= HOME_RESEND_MS && run === homeRun) {
             resends++; failedSince = null;
             logStartupEvent(newStartupAttemptId(), 'home.resend', { detail: `status=${status} n=${resends}` });

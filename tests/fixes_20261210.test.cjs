@@ -39,6 +39,12 @@ async function testHomeNeverGivesUp() {
         targetReachedCheck: async () => reached, getTopicValue: async () => STATUS.replace('status: 4', 'status: 3') } });
     assert.equal(await w2.wf.waitHome({ send() {} }, R, 0, () => t, sleep), true);
     assert.equal(w2.log.commands.filter(c => /DOCK_STATION/.test(c)).length, 0, 'alignment after SUCCEEDED: no resend');
+    // ABORTED, then the ended goal leaves status_list (empty list): still resent (the last status seen counts)
+    reached = false; t = 0; let reads = 0;
+    const w4 = await loadWorkflow({ present: new Set(), api: { targetReachedCheck: async () => reached,
+        getTopicValue: async () => (++reads <= 2 ? STATUS : 'header:\n  seq: 2\nstatus_list: []\n') } });
+    assert.equal(await w4.wf.waitHome({ send() {} }, R, 0, () => t, sleep), true);
+    assert.ok(w4.log.commands.filter(c => /DOCK_STATION/.test(c)).length >= 4, 'resent after the goal left the list');
     // emergency ends the wait
     let n = 0;
     const w3 = await loadWorkflow({ present: new Set(), api: { targetReachedCheck: async () => false, getTopicValue: async () => '' } });
@@ -96,6 +102,7 @@ async function testHandshakeWaitNotAbort() {
     for (const c of [wf.HANDSHAKE_CLEAR('/r'), wf.HOMING_QUIET('/r'), wf.navCommands.go(R, 'Mostra1')]) {
         assert.ok(c.includes('gesture_status') && !c.includes('handshake_cancel') && !c.includes("'"), c);
     }
+    assert.ok(wf.HANDSHAKE_CLEAR('/r').includes('tr -d'), 'the wrapped YAML is joined before the grep');
     assert.ok(wf.HOMING_QUIET('/r').indexOf('gesture_active') < wf.HOMING_QUIET('/r').indexOf('set_idle_gesture'), 'arms at rest first');
 }
 
