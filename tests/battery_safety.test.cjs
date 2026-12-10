@@ -58,6 +58,7 @@ async function testQuietHoming() {
         /face_tracking\/auto_mode_status std_msgs\/Bool "data: false"/, /set_idle_gesture "data: false"/,
         /pkill -INT -f "\[r\]oslaunch .*speech2text_multilang"/]) assert.match(c, re);
     assert.ok(!c.includes("'"), 'no single quote (bash -c)');
+    assert.ok(c.indexOf('speech2text_multilang') < c.indexOf('gesture_status'), 'K9/A2: the speech node stops before the gesture waits');
 }
 
 async function testGeofence() {

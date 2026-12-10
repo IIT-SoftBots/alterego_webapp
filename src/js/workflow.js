@@ -289,10 +289,13 @@ export const HOMING_QUIET = r => `${gestureWait(r, 'handshake|gesture_active')};
 // Owner 2026-12-09: speech2text_multilang.launch has respawn="true" (the node restarts after a crash, 3 per 3 weeks).
 // A deliberate stop must end its roslaunch, never only the node, or roslaunch starts it again in 3 s.
 export const STOP_STT_LAUNCH = 'pkill -INT -f "[r]oslaunch (--wait )?alterego_conversation speech2text_multilang"';
-export const homingCommand = robotName => `${ROS_COMMANDS.SETUP_LOCAL} && ( ${HANDSHAKE_CLEAR(`/${robotName}`)} ); ` +
+// K9/A2 (2026-12-10): the speech node stops FIRST. The tour's battery rule may already drive home, and the robot's
+// lines on the way ("Permesso, devo tornare in base", the tired line) must not reach an open microphone while the
+// gesture waits below run (up to 2 x GESTURE_WAIT_S).
+export const homingCommand = robotName => `${ROS_COMMANDS.SETUP_LOCAL} && ${STOP_STT_LAUNCH} >/dev/null 2>&1; ` +
+    `( ${HANDSHAKE_CLEAR(`/${robotName}`)} ); ` +
     HOMING_QUIET(`/${robotName}`) +
-    `timeout 5 rostopic pub -1 /${robotName}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: go_home" >/dev/null 2>&1; ` +
-    `${STOP_STT_LAUNCH} >/dev/null 2>&1; true`;
+    `timeout 5 rostopic pub -1 /${robotName}${AUTONOMY.TOUR_TOPIC} std_msgs/String "data: go_home" >/dev/null 2>&1; true`;
 
 // Owner 2026-12-09: from the start of the low-battery return until the base, the lock screen shows it (also when an
 // operator had unlocked the screen; a tap unlocks it again) and Pausa/Riprendi is greyed out (lockPauseOnBatteryHome).
