@@ -148,14 +148,16 @@ export const AUTONOMY = {
 
 // Navigazione menu: the names nav2points accepts on target_location. nav2points looks them up in
 // alterego_navigation config/adriano_config/points/points.yaml + keypoints.yaml (branch
-// fix/nav2points-localization-obstacles-20261130): only DockStation and Mostra1 exist there today.
-// Mostra2-4 exist only inside the autonomy tour (tour.py); add a name here only after it is in points.yaml,
-// otherwise nav2points ignores it silently.
-export const NAVIGATION_TARGETS = ['Mostra1', 'DockStation'];
+// fix/nav2points-localization-obstacles-20261130): DockStation, Mostra1, and since 2026-12-03 Mostra2 and Mostra3
+// (poses from the autonomy tour.py, not yet driven on the robot). Mostra4 removed 2026-12-10 (owner: too far).
+// Add a name here only after it is in points.yaml AND keypoints.yaml, otherwise nav2points ignores it silently.
+export const NAVIGATION_TARGETS = ['Mostra1', 'Mostra2', 'Mostra3', 'DockStation'];
 // "Sono a ..." (manual relocalization): the same poses as points.yaml (position x, y; orientation z, w), which
 // nav2points also publishes on /initialpose. check_commands.mjs compares them with points.yaml.
 export const NAVIGATION_POSES = {
     Mostra1: { x: 3.16955267863259, y: -3.4008164258714526, qz: -0.4194101132105157, qw: 0.9077968698650279 },
+    Mostra2: { x: 1.450002, y: -10.331248, qz: -0.374606593415912, qw: 0.9271838545667874 },
+    Mostra3: { x: 5.450002, y: -14.431248, qz: 0.8910065241883678, qw: 0.4539904997395468 },
     DockStation: { x: 0.5, y: 0.2, qz: 0.9996061873276811, qw: 0.02 }
 };
 
