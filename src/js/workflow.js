@@ -254,7 +254,7 @@ export const tiredLineCommand = robotName => {
 // after 1 s on 2026-12-09 and said nothing; now the robot's own voice node says it (ego_speech) and the webapp waits
 // for the end (BASE_LINE_WAIT_S at most). Not spoken (no voice node, timeout): fallback, the old periodic announcement
 // (alterego_adjust_docking say_tired.py: "Ho le batterie quasi scariche...", below 25 %, every 300 s, edge_tts).
-export const BASE_LINE = 'Ho le batterie scariche. Adesso mi spegnerò. Se hai ancora bisogno di me, cambiami le batterie e accendimi di nuovo.';
+export const BASE_LINE = 'Ho le batterie scariche. Adesso mi spegnerò. Se hai ancora bisogno di me, càmbiami le batterie e accendimi di nuovo.';
 const BASE_LINE_WAIT_S = 25;
 export const baseLineCommand = robotName => {
     const r = `/${robotName}`;
