@@ -266,6 +266,14 @@ export const baseLineCommand = robotName => {
         `sp_end=$((SECONDS+${BASE_LINE_WAIT_S})); while [ ! -e $D/end ] && [ $SECONDS -lt $sp_end ]; do sleep 0.25; done; ` +
         `if [ -e $D/end ]; then echo base_line=spoken; else echo base_line=timeout; fi; rm -rf $D; fi`;
 };
+// Owner 2026-12-14: said when the start is refused as partial (drive_bridge check in standUpProcedures).
+export const PARTIAL_START_LINE = 'Avvio parziale rilevato, per favore riavviami.';
+export const partialStartLineCommand = robotName => {
+    const r = `/${robotName}`;
+    return `timeout 5 rostopic pub -1 ${r}/ego_speech std_msgs/String "it-it|NONE|${PARTIAL_START_LINE}" >/dev/null 2>&1; ` +
+        `timeout 5 rostopic pub -1 ${r}/ego_speech std_msgs/String "it-it|NONE|(EOS)" >/dev/null 2>&1; true`;
+};
+
 export async function sayBaseLine(robotName) {
     const local = `${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && `;
     const say = async () => {
@@ -1122,6 +1130,19 @@ export async function standUpProcedures(ws, robotName, attemptId, { navigation =
         detail: navigationReady.missing.join(',')
     });
     if (!navigationReady.ready) return false;
+
+    // Owner 2026-12-14: a Start that reused a running roscore launched pilot.launch a second time; both inbound_data
+    // nodes (the cmd_vel -> wheels bridge) exited, move_base planned, the wheels never moved and the start hung at the
+    // dock. A partial start is refused here, before any drive, and the robot asks to be restarted.
+    const bridge = await waitForNodes([`/${robotName}/inbound_data`], 10000);
+    logStartupEvent(attemptId, 'startup.check', {
+        stage: 'drive_bridge', outcome: bridge.ready ? 'passed' : 'failed', detail: bridge.missing.join(',')
+    });
+    if (!bridge.ready) {
+        await sendLocalCommand(`${ROS_COMMANDS.SETUP_LOCAL} && export ROBOT_NAME=${robotName} && ( ${partialStartLineCommand(robotName)} )`,
+            { attemptId, stage: 'drive_bridge' }, true);
+        return false;
+    }
 
     // Send to Target Location
     logStartupEvent(attemptId, 'startup.service', { stage: 'target_location', outcome: 'dispatched' });
