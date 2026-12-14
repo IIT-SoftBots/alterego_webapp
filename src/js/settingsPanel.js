@@ -3,9 +3,10 @@ import { batteryMonitor } from './batterymonitor.js';
 import { ROS_COMMANDS, STATE, NAVIGATION_TARGETS, NAVIGATION_POSES, GESTURE_MANAGER } from './constants.js';
 import { showSyncedPopup } from './api.js';
 import { loadSettings, saveSetting } from './settings.js';
-import { applySounds, applyHeadMotion, stopBreath, startBreathNow, restartSpeech, parseTourStatus, navCommands, navigateTo, stopNavigation, retryNavigation, relocalizeAt, unstuckNavigation } from './workflow.js';
+import { applySounds, applyHeadMotion, stopBreath, startBreathNow, restartSpeech, parseTourStatus, navCommands, navigateTo, stopNavigation, robotPowerOffClick, retryNavigation, relocalizeAt, unstuckNavigation } from './workflow.js';
 import { handleStartMode } from './handlerButtonClick/handleMainButtonClick.js';
 import { closeAdminMenu } from './utils.js';
+import { newStartupAttemptId, logStartupEvent } from './startupLog.js';
 
 const NODE_GROUPS = [
     ['Core', ['/rosout']],
@@ -117,6 +118,26 @@ async function onRestartSpeech() {
     await showSyncedPopup(ws, ready
         ? { title: 'Voce pronta', text: 'Riconoscimento e sintesi vocale attivi.', icon: 'success', timer: 3000, showConfirmButton: false }
         : { title: 'Voce non pronta', text: 'Vedi Impostazioni > Generale > Startup log.', icon: 'error' });
+}
+
+// Owner 2026-12-14: power off where the robot stands, from any state (Spegni on the main screen is offered only at
+// the base or before a start). Every node stops, the balance controller too: a person must hold the robot.
+async function onShutdownHere() {
+    const { state, robotName } = ctx;
+    const ws = ctx.getWs();
+    const ok = await showSyncedPopup(ws, {
+        title: 'Spegni qui', icon: 'warning', showCancelButton: true, cancelButtonText: 'Annulla',
+        confirmButtonText: 'Sì, spegni qui', allowOutsideClick: false, allowEscapeKey: false,
+        text: 'Adriano si ferma qui, senza tornare in base, e i computer si spengono. Il robot perde l\'equilibrio: una persona deve tenerlo. Continuare?'
+    });
+    const id = newStartupAttemptId();
+    logStartupEvent(id, 'shutdown.here', { outcome: ok ? 'accepted' : 'cancelled', pipelineState: state.pipelineState });
+    if (!ok) return;
+    closePanels();
+    if (robotIsUp()) await stopNavigation(ws, state, robotName, 'interrupt', id);   // no drive while the nodes stop
+    robotPowerOffClick(ws, state, true, id);
+    state.isPowered = false;
+    ws.send(JSON.stringify({ type: 'stateUpdate', data: { isPowered: false } }));
 }
 
 // ---------------- Navigazione ----------------
@@ -268,4 +289,5 @@ export function initSettingsPanel(context) {
     document.querySelectorAll('#navPanel [data-nav]').forEach(b => b.addEventListener('click', () => onNavCommand(b.dataset.nav)));
     $('#settingsPanel [data-action="refreshLog"]').addEventListener('click', refreshLog);
     $('#settingsPanel [data-action="restartSpeech"]').addEventListener('click', onRestartSpeech);
+    $('#settingsPanel [data-action="shutdownHere"]').addEventListener('click', onShutdownHere);
 }
