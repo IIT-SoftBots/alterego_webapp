@@ -197,7 +197,10 @@ export function updateLaunchCommands() {
     LAUNCH_COMMANDS.SET_VOLUME_FIX = '/home/alterego-vision/AlterEGO_Adriano/set_volume_at_startup.sh';
     // Owner 2026-12-10: speech2text_multilang.launch has respawn="true": end its roslaunch first (as STOP_STT_LAUNCH in
     // workflow.js), or roslaunch starts the killed node again in 3 s. The old first path (./home/...) never existed.
-    LAUNCH_COMMANDS.KILL_SPEECH = 'pkill -INT -f "[r]oslaunch (--wait )?alterego_conversation speech2text_multilang"; /home/alterego-vision/kill_speech.sh; rosnode kill /robot_adriano/speech2text /robot_adriano/text2speech';
+    // 2026-12-14: one rosnode kill per node. "rosnode kill A B" stops NOTHING when one name is unknown (it exits 1 at the
+    // name check), and the pkill above has already ended speech2text: the voice node stayed up, Pausa never completed
+    // (8 of 10 since 12-08). kill_speech.sh is not executable on the robot (mode 644): it never runs.
+    LAUNCH_COMMANDS.KILL_SPEECH = 'pkill -INT -f "[r]oslaunch (--wait )?alterego_conversation speech2text_multilang"; /home/alterego-vision/kill_speech.sh; rosnode kill /robot_adriano/text2speech; rosnode kill /robot_adriano/speech2text';
     LAUNCH_COMMANDS.NAVIGATION = "roslaunch --wait alterego_navigation 'autonomous_nav new.launch'";   // John's map tempio_laser1 (2026-11-23)
     LAUNCH_COMMANDS.SAY_TIRED = 'roslaunch --wait alterego_say_tired say_tired.launch';
     LAUNCH_COMMANDS.SAY_MOVE_OVER = 'roslaunch --wait alterego_adjust_docking say_move_over.launch';
